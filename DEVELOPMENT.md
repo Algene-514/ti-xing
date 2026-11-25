@@ -117,6 +117,37 @@ npm run gen:icon    # 重新生成托盘/应用图标
 都要求"有旧题到期时新题 ≤ 2 道"。按文字与验收实现为
 `quota = takeA.length === 0 ? K : min(NEW_QUOTA, K - takeA.length)`。
 
+### DP-5 去重口径：题干全文唯一索引 → 纯文本指纹（v1.3.0）
+
+设计稿 §2.3「三条硬约束」第 2 条写死：
+
+> **去重靠唯一索引，不靠 SELECT**：`CREATE UNIQUE INDEX idx_question_content ON question(content)`，
+> 插入用 `INSERT OR IGNORE`。撞约束 = 跳过，不报错。
+
+v1.3.0 起**推翻这条**，理由不是偏好而是功能冲突：
+
+```
+库里已有：求 1+1
+再导入：  # 题目\n**求** 1+1     ← 渲染等价，但 content 原文不同 → 全文索引判不出重复 → 第二道题入库
+```
+
+录题包的整个前提是"从 Obsidian 批量导入"，而 Obsidian 笔记里同一个题干会有任意多种 Markdown 写法
+（粗体、行内公式、图片引用），原文去重等于去重失效。
+
+**改成什么**
+
+- `content_hash = sha256(plainTextOf(题干))[:16]`，口径唯一实现于 `src/shared/plain.ts`
+- 索引：`DROP INDEX idx_question_content` + `CREATE UNIQUE INDEX idx_question_hash`（迁移 `user_version 2→3`）
+- 保留"唯一索引兜底"的精神：仍走 `INSERT OR IGNORE`，只是索引换到指纹列
+- **仍然不靠 SELECT 做唯一性保证**：应用层 `SELECT` 只用于①预览灰显②入库事务内二次判定（防预览到提交之间被改）
+- `create` / `update` 也必须同步写 `title_text` / `content_hash`，否则手录的题判不出重复
+
+**回滚成本**：把 `shared/plain.ts` 的 `plainTextOf` 改回对原文求哈希即可实现"等价于旧行为"，但老库里的
+`content_hash` 已按纯文本回填，需要重跑一次回填（`migrateToV3` 是幂等的，清空 `content_hash` 再调用即可）。
+
+**风险**：两道题若只差图片 alt 文字，会被判为同一题。这是刻意取舍 —— 图片可见文字取"文件名去扩展名"，
+与图片改写后的写法保持一致（见 §v1.3.0「去重契约」）。
+
 ---
 
 ## 目录
