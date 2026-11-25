@@ -13,7 +13,7 @@ function run(cmd, args, extraEnv = {}) {
   if (r.status !== 0) process.exit(r.status ?? 1)
 }
 
-console.log('→ 编译 db.ts / scheduler.ts')
+console.log('→ 编译 db.ts / scheduler.ts / settings.ts')
 run(process.execPath, [
   'node_modules/esbuild/bin/esbuild',
   'src/main/db.ts',
@@ -23,6 +23,15 @@ run(process.execPath, [
   '--format=cjs',
   '--external:better-sqlite3',
   '--outdir=tmp/testbuild'
+])
+// 单入口单独出 settings.js：与 db/scheduler 同目录（多入口会按 src/ 公共前缀落到 main/、shared/ 子目录）
+run(process.execPath, [
+  'node_modules/esbuild/bin/esbuild',
+  'src/shared/settings.ts',
+  '--bundle',
+  '--platform=node',
+  '--format=cjs',
+  '--outfile=tmp/testbuild/settings.js'
 ])
 
 console.log('→ 运行核心断言（Electron Node，ABI 匹配）')

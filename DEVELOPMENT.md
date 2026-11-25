@@ -335,3 +335,25 @@ node scripts/smoke-v12.mjs # 17 条：标签显示/折叠/筛选、搜索 AND/�
 - [x] 人肉验收：迁移在**真实旧库**（`.userdata/ti-xing.db`，user_version=1）上跑一次，确认备份文件与题库计数
 - [x] 真实键盘：中文输入法开着按 Ctrl+F / Ctrl+N / Esc
 - [x] 打 `tixing-setup-1.2.0.exe`（80.7 MB，`dist-v12/`）；绿色版复制到英文路径启动 + CDP 核验通过（tags API、独立新建按钮、免打扰入口都在）
+
+---
+
+## v1.2.1（间隔 / 保持率自定义）
+
+立项文档：`../设计/V1.2.1 立项草案（定稿）.md`。总设计 v0.3.1 §9 的破例记录已同步更新。
+
+### 变更
+
+- `src/shared/settings.ts`（新增）：`INTERVAL_MIN/MAX = 10/240`、`RETENTION_MIN/MAX = 0.6/0.99`、`isValidInterval` / `isValidRetention` / `normalizeSettings` 纯函数（主进程与渲染层共用、可单测）。
+- `src/main/index.ts`：`settings:set` 的白名单（60/90/120 分钟、0.8/0.85/0.9）→ `normalizeSettings` 范围校验；改间隔仍走 `setNextFire(Date.now())` 立即重算。
+- `src/renderer/src/MainApp.tsx`：两个 `<select>` → `<input type="number">`；输入草稿 state，失焦或回车提交；非法值 toast 提示并回退。
+- `src/renderer/src/styles.css`：`.ctl input.num-input`。
+- `test/core.test.cjs`：+3 条（间隔边界、保持率边界、越界回退）；`scripts/test-core.mjs` 单独编译 `settings.ts`（多入口会按 `src/` 公共前缀落到子目录，破坏原有 require 路径）。
+
+### 验收
+
+- [x] 测试全绿：srs 16 / dnd 9 / core 23（+3）
+- [ ] 真机：间隔 45 生效；9 / 241 / 90.5 / 空 → 拒绝回退并提示
+- [ ] 真机：保持率 92 生效（存 0.92）；59 / 100 / 空 → 拒绝回退
+- [ ] 真机：改保持率不回溯已有 `next_due`；改间隔立即按新值重算
+- [ ] 真机：自定义值重启后仍在；安装版启动正常

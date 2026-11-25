@@ -8,6 +8,7 @@ import type {
   TagInfo
 } from '../../shared/types'
 import { TAG_MAX_LEN } from '../../shared/types'
+import { INTERVAL_MIN, INTERVAL_MAX } from '../../shared/settings'
 import { fmtDueLabel } from '../../shared/derive'
 
 type Mode = 'view' | 'edit' | 'new'
@@ -58,6 +59,9 @@ export default function MainApp(): JSX.Element {
   const [toast, setToast] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [dndOpen, setDndOpen] = useState(false)
+  /** v1.2.1 自定义设置：输入草稿，失焦/回车才提交（避免输入中间态被当成非法值回退） */
+  const [intervalDraft, setIntervalDraft] = useState('')
+  const [retentionDraft, setRetentionDraft] = useState('')
 
   const searchRef = useRef<HTMLInputElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -94,6 +98,13 @@ export default function MainApp(): JSX.Element {
     }, 15_000)
     return () => clearInterval(t)
   }, [refresh])
+
+  // v1.2.1：设置值变化（加载完成 / 保存成功）后同步输入草稿
+  useEffect(() => {
+    if (!settings) return
+    setIntervalDraft(String(settings.intervalMin))
+    setRetentionDraft(String(Math.round(settings.retention * 100)))
+  }, [settings?.intervalMin, settings?.retention])
 
   // 正在筛的标签被删光（只剩 0 道题）时自动退出筛选，否则会永远筛不到
   useEffect(() => {
@@ -145,6 +156,28 @@ export default function MainApp(): JSX.Element {
     const r = await window.tixing.setSettings(p)
     if (r.ok) setSettings(r.data)
     else setToast(r.error)
+  }
+
+  // v1.2.1：间隔自定义（10–240 分钟整数），失焦或回车时提交
+  async function commitInterval(): Promise<void> {
+    const v = Number(intervalDraft.trim())
+    if (!Number.isInteger(v) || v < INTERVAL_MIN || v > INTERVAL_MAX) {
+      setIntervalDraft(String(settings?.intervalMin ?? 90))
+      setToast(`间隔需在 ${INTERVAL_MIN}–${INTERVAL_MAX} 分钟之间（整数）`)
+      return
+    }
+    await patch({ intervalMin: v })
+  }
+
+  // v1.2.1：保持率自定义（60–99%），失焦或回车时提交，存两位小数
+  async function commitRetention(): Promise<void> {
+    const v = Number(retentionDraft.trim())
+    if (!Number.isFinite(v) || v < 60 || v > 99) {
+      setRetentionDraft(String(Math.round((settings?.retention ?? 0.85) * 100)))
+      setToast('保持率需在 60–99% 之间')
+      return
+    }
+    await patch({ retention: Number((v / 100).toFixed(2)) })
   }
 
   function startNew(): void {
@@ -266,16 +299,21 @@ export default function MainApp(): JSX.Element {
           锁屏复习
         </label>
 
-        <label className="ctl">
+        <label className="ctl" title={`自定义间隔，${INTERVAL_MIN}–${INTERVAL_MAX} 分钟`}>
           间隔
-          <select
-            value={String(settings?.intervalMin ?? 90)}
-            onChange={(e) => void patch({ intervalMin: Number(e.target.value) })}
-          >
-            <option value="60">60</option>
-            <option value="90">90</option>
-            <option value="120">120</option>
-          </select>
+          <input
+            type="number"
+            className="num-input"
+            min={INTERVAL_MIN}
+            max={INTERVAL_MAX}
+            step={1}
+            value={intervalDraft}
+            onChange={(e) => setIntervalDraft(e.target.value)}
+            onBlur={() => void commitInterval()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur()
+            }}
+          />
           分钟
         </label>
 
@@ -292,16 +330,22 @@ export default function MainApp(): JSX.Element {
           题
         </label>
 
-        <label className="ctl" title="仅对之后的复习生效，不回溯重算已排好的到期日">
+        <label className="ctl" title="自定义保持率（60–99%）；仅对之后的复习生效，不回溯重算已排好的到期日">
           保持率
-          <select
-            value={String(settings?.retention ?? 0.85)}
-            onChange={(e) => void patch({ retention: Number(e.target.value) })}
-          >
-            <option value="0.9">90%</option>
-            <option value="0.85">85%</option>
-            <option value="0.8">80%</option>
-          </select>
+          <input
+            type="number"
+            className="num-input"
+            min={60}
+            max={99}
+            step={0.1}
+            value={retentionDraft}
+            onChange={(e) => setRetentionDraft(e.target.value)}
+            onBlur={() => void commitRetention()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur()
+            }}
+          />
+          %
         </label>
 
         <div className="grow" />

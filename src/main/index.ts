@@ -6,6 +6,7 @@ import { DuplicateQuestionError, Store } from './db'
 import { pickCandidates } from './scheduler'
 import { toView } from '../shared/derive'
 import { dndResumeAt, fmtHHMM, inDnd, parseHHMM } from '../shared/dnd'
+import { normalizeSettings } from '../shared/settings'
 import { computeBatchSize } from '../shared/srs'
 import type { Res } from '../shared/api'
 import type {
@@ -722,10 +723,9 @@ function registerIpc(): void {
   ipcMain.handle('settings:set', (_e, patch: Partial<Settings>) =>
     wrap(() => {
       const cur = store!.getSettings()
-      const next: Settings = { ...cur, ...patch }
-      if (![60, 90, 120].includes(next.intervalMin)) next.intervalMin = cur.intervalMin
+      // v1.2.1：间隔 / 保持率改为范围校验（10–240 分钟、60–99%），越界回退为当前值
+      const next = normalizeSettings(patch, cur)
       if (![3, 5, 10].includes(next.batchSize)) next.batchSize = cur.batchSize
-      if (![0.8, 0.85, 0.9].includes(next.retention)) next.retention = cur.retention
       if (parseHHMM(next.dndStart) < 0) next.dndStart = cur.dndStart
       if (parseHHMM(next.dndEnd) < 0) next.dndEnd = cur.dndEnd
       next.prenudgeSeconds = 3 // 写死，key 只为将来可调

@@ -105,7 +105,7 @@ npm run dev
 
 ### 界面与托盘
 
-- 顶部四个控件：锁屏复习开关、触发间隔（60/90/120 分钟）、每次题量（3/5/10）、目标保持率（90/85/80%）；
+- 顶部四个控件：锁屏复习开关、触发间隔（**10–240 分钟自定义**）、每次题量（3/5/10）、目标保持率（**60–99% 自定义**）；
 - 右上角 `⏰` 打开免打扰设置；
 - 关闭主窗口 = 收进托盘；托盘菜单：立即复习 / 备份数据 / 从备份恢复 / 开机启动 / 定时弹窗（三态）/ 退出。
 
@@ -176,7 +176,7 @@ src/
 ├─ preload/   contextBridge → window.tixing
 ├─ renderer/  MainApp.tsx（主窗口）QuizApp.tsx（全屏弹窗）styles.css
 └─ shared/    srs.ts / dnd.ts / derive.ts / md.ts（纯函数，可独立测试）
-test/         srs（16）+ dnd（9）+ core（20，真实 SQLite）
+test/         srs（16）+ dnd（9）+ core（23，真实 SQLite）
 scripts/      冒烟（25 条行为断言）、预编译包、图标、打包核验
 ```
 
@@ -185,13 +185,13 @@ scripts/      冒烟（25 条行为断言）、预编译包、图标、打包核
 ```bash
 npm run test:srs    # 16 条：公式、常量、8 连对序列、间隔截断
 npm run test:dnd    # 9 条：免打扰（重点跨午夜）
-npm run test:core   # 20 条：真实 SQLite 集成（调度/评分/日志/导入去重/标签/迁移）
+npm run test:core   # 23 条：真实 SQLite 集成（调度/评分/日志/导入去重/标签/迁移/设置范围）
 npm test            # 以上全部
 node scripts/smoke-v11.mjs  # 25 条界面行为断言（需开发版窗口 + CDP）
 node scripts/smoke-v12.mjs  # 17 条：标签/搜索/快捷键/新建入口（需开发版窗口 + CDP）
 ```
 
-合计 45 条单元/集成断言 + 42 条界面冒烟断言（smoke-v11 25 + smoke-v12 17）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
+合计 48 条单元/集成断言 + 42 条界面冒烟断言（smoke-v11 25 + smoke-v12 17）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
 
 ## 打包
 
@@ -225,7 +225,8 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 | v1.0 MVP | ✅ | 调度 / 主窗口 / 全屏弹窗 / 托盘 / 导入 / 备份恢复 / 打包 |
 | v1.1.0 | ✅ | 3 秒提示条、免打扰时段 |
 | v1.1.1 | ✅ | 稍后 10 分钟、积压单批扩容、间隔上限 180 天 |
-| **v1.2** | ✅ | 标签（最小版）、标签筛选、LIKE 搜索增强、窗口内快捷键、独立新建入口 |
+| v1.2 | ✅ | 标签（最小版）、标签筛选、LIKE 搜索增强、窗口内快捷键、独立新建入口 |
+| **v1.2.1** | 🧪 待验收 | 间隔与保持率自定义（10–240 分钟 / 60–99%，失焦或回车提交，越界回退） |
 | 录题包 | 🧭 顺延 | Obsidian 完整导入（frontmatter / 图片 / 导入预览）+ KaTeX 公式渲染（原 v1.1.2，等真实痛点再立项） |
 
 **明确不做**（防止功能膨胀，写下来就不加了）：统计图表 / 遗忘曲线、云同步与多设备、AI 出题、富文本编辑器、主题皮肤、连续天数与成就系统——这是刷题 App 的性格，不是题醒的。

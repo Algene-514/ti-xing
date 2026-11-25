@@ -10,6 +10,15 @@ mkdirSync(TEST_ROOT, { recursive: true })
 
 const { Store, DuplicateQuestionError } = require('../tmp/testbuild/db.js')
 const { pickCandidates } = require('../tmp/testbuild/scheduler.js')
+const {
+  INTERVAL_MIN,
+  INTERVAL_MAX,
+  RETENTION_MIN,
+  RETENTION_MAX,
+  isValidInterval,
+  isValidRetention,
+  normalizeSettings
+} = require('../tmp/testbuild/settings.js')
 
 const DAY = 86_400_000
 const HOUR = 3_600_000
@@ -384,6 +393,47 @@ async function testAsync(name, fn) {
     assert.equal(store.getUserVersion(), 1)
     store.close()
     rmSync(dir, { recursive: true, force: true })
+  })
+
+  // ===== v1.2.1：间隔 / 保持率自定义的范围校验 =====
+  test('v1.2.1 间隔：10–240 整数合法，越界与小数非法', () => {
+    assert.ok(isValidInterval(INTERVAL_MIN))
+    assert.ok(isValidInterval(INTERVAL_MAX))
+    assert.ok(isValidInterval(45))
+    assert.ok(!isValidInterval(INTERVAL_MIN - 1))
+    assert.ok(!isValidInterval(INTERVAL_MAX + 1))
+    assert.ok(!isValidInterval(90.5))
+    assert.ok(!isValidInterval(Number.NaN))
+  })
+
+  test('v1.2.1 保持率：0.60–0.99 合法，越界非法', () => {
+    assert.ok(isValidRetention(RETENTION_MIN))
+    assert.ok(isValidRetention(RETENTION_MAX))
+    assert.ok(isValidRetention(0.875))
+    assert.ok(!isValidRetention(0.599))
+    assert.ok(!isValidRetention(1))
+    assert.ok(!isValidRetention(Number.NaN))
+  })
+
+  test('v1.2.1 越界设置回退为当前值，合法值保留且不影响其他字段', () => {
+    const cur = {
+      enabled: true,
+      intervalMin: 90,
+      batchSize: 5,
+      retention: 0.85,
+      autostart: false,
+      dndEnabled: false,
+      dndStart: '22:00',
+      dndEnd: '08:00',
+      prenudgeSeconds: 3
+    }
+    const bad = normalizeSettings({ intervalMin: 500, retention: 0.3 }, cur)
+    assert.equal(bad.intervalMin, 90)
+    assert.equal(bad.retention, 0.85)
+    assert.equal(bad.enabled, true)
+    const good = normalizeSettings({ intervalMin: 45, retention: 0.92 }, cur)
+    assert.equal(good.intervalMin, 45)
+    assert.equal(good.retention, 0.92)
   })
 
   console.log(`\n全部 ${passed} 条核心断言通过`)
