@@ -122,38 +122,53 @@ npm run gen:icon    # 重新生成托盘/应用图标
 ## 目录
 
 ```
-src/shared/   srs.ts（DSR 公式与常量）、derive.ts（状态/R/逾期）、md.ts（导入切分）、types.ts、api.ts
-src/main/     index.ts（托盘/计时/弹窗/IPC/备份恢复/单实例）、db.ts（建库与 CRUD）、scheduler.ts（分池取候选）
+src/shared/   srs.ts（DSR 公式与常量）、derive.ts（状态/R/逾期）、md.ts（旧入口薄封装）、
+              parse.ts（v1.3 解析：frontmatter/分块/quiz 块）、plain.ts（纯文本口径：title/去重基准）、
+              hash.ts（content_hash，只准主进程 import）、types.ts、api.ts、settings.ts、dnd.ts
+src/main/     index.ts（托盘/计时/弹窗/IPC/备份恢复/单实例/导入预览）、db.ts（建库、迁移 1→2→3、CRUD、导入）、
+              scheduler.ts（分池取候选）、assets.ts（图片改写与落盘）
 src/preload/  contextBridge → window.tixing
-src/renderer/ MainApp.tsx（两栏主窗口）、QuizApp.tsx（全屏弹窗）、styles.css
-scripts/      gen-icon.mjs、fetch-prebuild.mjs、install-electron.mjs、verify-dsr.mjs、test-core.mjs
-test/         srs.test.ts（公式断言）、dnd.test.ts（免打扰）、core.test.cjs（真实 SQLite 断言）
+src/renderer/ MainApp.tsx（两栏主窗口 + 导入预览弹窗）、QuizApp.tsx（全屏弹窗）、styles.css
+scripts/      gen-icon.mjs、fetch-prebuild.mjs、install-electron.mjs、verify-dsr.mjs、test-core.mjs、bench-import.mjs
+test/         parse.test.ts（解析/口径/指纹）、assets.test.ts（图片改写）、srs.test.ts、dnd.test.ts、core.test.cjs（真实 SQLite）
 ```
 
 ## 导入语法（唯一契约）
 
-支持 `.md` / `.markdown` / `.txt`，可拖入单个文件或整个文件夹：
+支持 `.md` / `.markdown` / `.txt`，单个文件或整个文件夹（递归，跳过 `.` 开头的目录）。v1.3.0 起选完先出预览，勾选后才入库。
 
 ```markdown
+---
+tags: [高数, 极限]
+difficulty: 3
+---
 # 题目
-求 lim(x→0) sinx/x 的值
+求 $\lim_{x\to 0}\frac{\sin x}{x}$ 的值
 # 答案
 1
 # 解析
 洛必达……
 ```
 
-- 只认行首 1–3 个 `#` + 关键字，且关键字独占该行
-- 一个文件可含多个「题目」块，按出现顺序切
-- 找不到任何「题目」行 → 整篇当题目，答案留空
+- 关键字（行首 1–3 个 `#`，独占该行）：`题目` / `题干` / `问题`、`答案` / `解答`、`解析` / `解析与思路` / `思路`
+- 一个文件可含多个「题目」块，按出现顺序切；找不到任何「题目」行 → 整篇当题目，答案留空
+- ` ```quiz ` 围栏块作为可选题型：内部按 `---` 切成 题干 / 答案 / 解析，可与老语法同文件混用（按行号排序）
+- frontmatter（`gray-matter`）：`tags` 数组或逗号串（中英文逗号/分号）→ 标签表；`difficulty` → 新题初始 D（缺省 5，夹 1–10）
+- 图片：`![[图.png]]` / `![](图.png)` → 复制进 `userData/assets/<sha1>.<ext>`，引用改写为 `asset://`；单图 > 10MB 或找不到 → 跳过该图、保留题目
 - 整次导入在一个事务里：中途数据库出错则全部回滚
-- 去重靠唯一索引（`question.content`），撞了跳过，不报错
+- **去重契约**：`content_hash = sha256(plainTextOf(题干))[:16]`，唯一索引 `idx_question_hash` 兜底；`plainTextOf` 在 `src/shared/plain.ts`
+  - 同一张图改写前后、`**粗**` 与 `粗`、`![[x.png]]` 与 `![x](asset://…)` 必须得到同一个指纹（`test/parse.test.ts` 与 `test/assets.test.ts` 各有一条守这条线）
+  - 老库回填与新导入必须走同一函数 —— 口径不一致 = 去重静默失效
 
 ## 测试
 
 ```bash
-npm run test:srs    # 纯函数：公式、常量、Markdown 切分（15 条）
-npm run test:core   # 真实 SQLite：调度、状态、级联删除、导入去重、设置持久化、稍后日志（15 条）
+npm run test:parse  # 纯函数：Markdown 解析 / 纯文本口径 / 去重指纹（28 条）
+npm run test:assets # 图片改写：白名单、10MB 上限、改写前后指纹一致（9 条）
+npm run test:srs    # 纯函数：公式、常量、Markdown 切分（16 条）
+npm run test:dnd    # 纯函数：免打扰跨午夜（9 条）
+npm run test:core   # 真实 SQLite：调度、状态、级联删除、导入去重、迁移 2→3（30 条）
+npm run bench:import # 200 文件导入预算（草案要求 3 秒内出预览）
 ```
 
 `test:core` 会先用 esbuild 把 `db.ts`/`scheduler.ts` 打成 CJS，再用 **Electron 的 Node**
@@ -357,3 +372,65 @@ node scripts/smoke-v12.mjs # 17 条：标签显示/折叠/筛选、搜索 AND/�
 - [ ] 真机：保持率 92 生效（存 0.92）；59 / 100 / 空 → 拒绝回退
 - [ ] 真机：改保持率不回溯已有 `next_due`；改间隔立即按新值重算
 - [ ] 真机：自定义值重启后仍在；安装版启动正常
+
+## v1.3.0（录题包·导入）
+
+立项文档：`../设计/V1.3 立项草案（定稿）.md`（v1.3.1 渲染另立一版，不在本次范围）。
+
+### 变更
+
+- `src/shared/plain.ts`（新增）：`plainLine` / `plainTextOf` / `titleTextOf`。**全系统唯一的「题干纯文本」口径**，去重指纹、列表标题、迁移回填三处共用。
+- `src/shared/parse.ts`（新增）：`parseDocument` / `scanBody` / `normalizeTags` / `normalizeDifficulty`。frontmatter（gray-matter）、关键字兼容（题干/问题/解答/解析与思路）、` ```quiz ` 围栏块、整篇兜底。
+- `src/shared/hash.ts`（新增）：`contentHash = sha256(plainTextOf(x))[:16]`。**只准主进程 import**（node:crypto）。
+- `src/shared/md.ts`：退化成 `parseDocument` 的薄封装，老 `parseMarkdown` 契约与 5 条老断言原样保留。
+- `src/main/assets.ts`（新增）：`rewriteImages`（`![[x]]` / `![](x)` → `asset://<sha1>.<ext>`）、`countImageRefs`、`MAX_IMAGE_BYTES = 10MB`。
+- `src/main/db.ts`：`migrateToV3()`、`findExistingHashes()`、`importItems()`；`create/update` 同步写 `title_text` / `content_hash`，`create` 接受 `difficulty`；`v3Ready` 降级字段。
+- `src/main/index.ts`：`ensureV3Migration()`（备份 → 事务 → 推版本，备份失败中止）、`import:preview` / `import:commit` 两个 IPC、`collectMarkdown` 递归扫描（上限 5000 文件、深度 12）、预览 10 分钟 TTL。
+- `src/renderer/src/MainApp.tsx`：`<input type=file>` 换成 dialog 驱动；新增导入预览弹窗（统计行、逐行勾选、重复灰显不可勾、默认全勾）。
+- `src/shared/types.ts` / `api.ts` / `preload`：`ImportPreview` / `ImportCommitItem` / `ImportCommitResult`、`importPreview(kind, paths?)` / `importCommit(id, indices)`。
+
+### 迁移 2 → 3（`user_version`）
+
+1. 读版本；已是 3 → 跳过
+2. 版本 2 → 先 `db.backup(userData/ti-xing-backup-v3-<时间戳>.db)`；**备份失败 → 中止，保持 2，下次启动重试**
+3. 事务内：`ADD COLUMN title_text` / `content_hash` → `DROP INDEX idx_question_content`（v1 遗留的全文唯一索引）→ 幂等回填（`WHERE title_text IS NULL OR content_hash IS NULL`）→ `PRAGMA user_version = 3`
+4. 事务外：`CREATE UNIQUE INDEX idx_question_hash`；**若老库有纯文本重复的老题会失败 → 退化为非唯一索引 + 日志**，迁移不回滚（否则用户永远升不上来）
+
+`v3Ready = false` 时（迁移中止）创建/导入退回 v1 行为（不写新列，靠 `INSERT OR IGNORE`），不阻塞录题。
+
+### 去重契约（改动前必须读）
+
+同一个「题干纯文本」只能有一个指纹。三处必须一致：
+
+| 场景 | 入口 |
+|---|---|
+| 新导入预览 | `parseDocument` → `contentHash(content)` |
+| 迁移回填老题 | `contentHash(row.content)` |
+| 手动新建 / 编辑 | `create/update` 内 `contentHash(content)` |
+
+图片改写（`rewriteImages`）会改变文本，所以 `plainTextOf` 把 `![[Pasted image.png]]` 与 `![Pasted image](asset://…)` 都归一成「文件名去扩展名」。**这条线有两条测试守着**（`test/parse.test.ts` 的「图片改写前后指纹必须相同」、`test/assets.test.ts` 的同名用例）—— 破了的话，同一份笔记导第二次会变成两套题。
+
+### 测试
+
+- `test/parse.test.ts` 28 条、`test/assets.test.ts` 9 条（新增）；`test/srs.test.ts` 16 条、`test/dnd.test.ts` 9 条原样通过
+- `test/core.test.cjs` +7 条：迁移 2→3（回填口径/索引）、迁移幂等、create 写新列与 difficulty、`findExistingHashes`、入库二次判重（模拟并发）、frontmatter 标签难度入库、换写法再导入被跳过
+- `scripts/smoke-v13.mjs` 30 条：真实 Electron 里跑完整导入闭环（预览 → 提交 → assets 落盘 → 再导全跳过 → 文件夹模式 → 只勾一条）
+
+`npm test` 合计 92 条；`npm run bench:import` 实测 200 个 50KB 文件 279ms（预算 3000ms）。
+
+### 验收
+
+- [x] 老库升级：造 v2 库（2 题 1 日志）→ 启动 → `user_version = 3`、题库/日志计数不变、`title_text`/`content_hash` 全部回填、旧索引下线（2026-11-25 实测日志）
+- [x] 测试全绿（92 条）+ smoke-v13 30 条
+- [ ] 真机：选中一个真实 Obsidian 库目录导入，预览里勾选/取消勾选行为正确
+- [ ] 真机：200 个真实文件 3 秒内出预览（本机 i5/16G SSD）
+- [ ] 真机：图片超 10MB 时提示且题目照常入库
+- [ ] 真机：安装版在英文路径启动，导入预览弹窗渲染正常
+
+### 本轮踩的坑
+
+- **旧的全唯一索引必须显式 DROP**：`question.content` 的唯一索引是 v1 去重机制，留着会让 `skipped` 有两个来源，预览计数与真实入库对不上。
+- **图片改写会改文本**：`![[x.png]]` 改写成 `![x](asset://…)` 后，若 `plainTextOf` 两种写法结果不同，指纹就变了 —— 必须在改写**之前**把口径定死（见上「去重契约」）。
+- **`smoke-v12.mjs` 不清库不可重入**：第二次跑会全部撞 `DUPLICATE`，已加开头 `rmSync`。
+- **electron-vite 构建在受限沙箱下 `spawn EPERM`**：esbuild 要起子进程走管道，需要放宽文件沙箱后构建。
+- `gray-matter` 实际装到 **4.0.3**（草案写的 3.5），API 一致；类型走包内 `typings: gray-matter.d.ts`，无需额外 declare。

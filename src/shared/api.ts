@@ -1,6 +1,8 @@
 import type {
   FilterKey,
+  ImportCommitResult,
   ImportFile,
+  ImportPreview,
   ImportResult,
   LaunchResult,
   QuestionInput,
@@ -32,6 +34,10 @@ export interface TixingApi {
   update(id: number, input: QuestionInput): Promise<Res<null>>
   remove(id: number): Promise<Res<null>>
   importFiles(files: ImportFile[]): Promise<Res<ImportResult>>
+  /** v1.3.0：选文件/文件夹 → 主进程解析+判重 → 预览（取消返回 null）；paths 非空时跳过对话框 */
+  importPreview(kind: 'files' | 'dir', paths?: string[]): Promise<Res<ImportPreview | null>>
+  /** v1.3.0：按预览下标提交（只传 index，题干全文留在主进程） */
+  importCommit(previewId: string, indices: number[]): Promise<Res<ImportCommitResult>>
   /** v1.2 标签列表（只含有关联题目的标签） */
   tags(): Promise<Res<TagInfo[]>>
   getSettings(): Promise<Res<Settings>>

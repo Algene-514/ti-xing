@@ -16,6 +16,10 @@ export interface QuestionRow {
   next_due: number | null
   created_at: number
   updated_at: number
+  /** v1.3（user_version 3）：题干纯文本首行，供列表显示 */
+  title_text?: string | null
+  /** v1.3：题干纯文本指纹，去重唯一口径（见 shared/hash.ts） */
+  content_hash?: string | null
 }
 
 export interface QuestionView extends QuestionRow {
@@ -102,10 +106,54 @@ export interface ImportResult {
   failed: number
 }
 
+/** v1.3.0 导入预览里的一行（只带展示字段，题干全文留在主进程缓存） */
+export interface ImportPreviewItem {
+  /** 主进程 pending 缓存里的下标，提交时只回传它 */
+  index: number
+  title: string
+  tags: string[]
+  difficulty: number
+  /** 题干/答案/解析里引用到的图片张数（预览用，不复制文件） */
+  images: number
+  /** 库中已有同一指纹 → 灰显、默认不勾、不可勾 */
+  duplicate: boolean
+  source: string
+}
+
+export interface ImportPreview {
+  /** 一次性句柄：主进程持有解析结果，提交时按 id 取回 */
+  id: string
+  files: number
+  /** 解析出 0 道题或读失败的文件数 */
+  failedFiles: number
+  items: ImportPreviewItem[]
+}
+
+export interface ImportCommitResult {
+  inserted: number
+  skipped: number
+  failed: number
+  imagesCopied: number
+  imagesSkipped: number
+}
+
+/** 提交阶段真正入库的一条（主进程内部类型：文本已定稿、图片引用已改写为 asset://） */
+export interface ImportCommitItem {
+  content: string
+  answer: string
+  analysis: string
+  tags: string[]
+  difficulty: number
+  contentHash: string
+  titleText: string
+}
+
 export interface QuestionInput {
   content: string
   answer: string
   analysis: string
   /** v1.2 标签；缺省视为空数组 */
   tags?: string[]
+  /** v1.3：新题 D 初始值 1–10，缺省 5（之后由评分算法接管，不回溯） */
+  difficulty?: number
 }

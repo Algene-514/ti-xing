@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   FilterKey,
+  ImportPreview,
   QuestionInput,
   QuestionView,
   Settings,
@@ -63,9 +64,12 @@ export default function MainApp(): JSX.Element {
   const [intervalDraft, setIntervalDraft] = useState('')
   const [retentionDraft, setRetentionDraft] = useState('')
 
+  /** v1.3.0 导入预览（null = 未打开） */
+  const [preview, setPreview] = useState<ImportPreview | null>(null)
+  /** 预览里勾中的下标；重复项不进集合 */
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+
   const searchRef = useRef<HTMLInputElement>(null)
-  const fileRef = useRef<HTMLInputElement>(null)
-  const dirRef = useRef<HTMLInputElement>(null)
 
   const selected = useMemo(() => rows.find((r) => r.id === selectedId) ?? null, [rows, selectedId])
 
@@ -112,13 +116,6 @@ export default function MainApp(): JSX.Element {
       setTagFilter(null)
     }
   }, [tagFilter, tags])
-
-  useEffect(() => {
-    if (dirRef.current) {
-      dirRef.current.setAttribute('webkitdirectory', '')
-      dirRef.current.setAttribute('directory', '')
-    }
-  }, [])
 
   useEffect(() => {
     if (!toast) return
@@ -258,27 +255,62 @@ export default function MainApp(): JSX.Element {
     setToast(`弹窗已打开（${r.data.count} 题）`)
   }
 
-  async function handleFiles(list: FileList | null): Promise<void> {
-    if (!list || list.length === 0) return
-    const files = Array.from(list).filter((f) => /\.(md|markdown|txt)$/i.test(f.name))
-    if (files.length === 0) {
-      setToast('没有找到 .md 文件')
-      return
-    }
+  /**
+   * v1.3.0 导入第一步：选文件/文件夹 → 主进程解析 + 判重 → 打开预览。
+   * 默认全勾，重复项灰显且不进勾选集合。
+   */
+  async function openPreview(kind: 'files' | 'dir'): Promise<void> {
     setBusy(true)
     try {
-      const payload = await Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() })))
-      const r = await window.tixing.importFiles(payload)
+      const r = await window.tixing.importPreview(kind)
       if (!r.ok) {
         setToast(`导入失败：${msgOf(r.error)}`)
         return
       }
-      setToast(`导入完成：新增 ${r.data.inserted} 道 · 重复跳过 ${r.data.skipped} 道 · 失败 ${r.data.failed} 个`)
+      if (!r.data) return // 用户取消
+      const p = r.data
+      if (p.items.length === 0) {
+        setToast(p.failedFiles > 0 ? `没有解析出题目（${p.failedFiles} 个文件读取失败或为空）` : '没有解析出题目')
+        return
+      }
+      setPreview(p)
+      setPicked(new Set(p.items.filter((i) => !i.duplicate).map((i) => i.index)))
+    } catch (e) {
+      setToast(`导入失败：${e instanceof Error ? e.message : String(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function togglePick(index: number): void {
+    setPicked((prev) => {
+      const next = new Set(prev)
+      if (next.has(index)) next.delete(index)
+      else next.add(index)
+      return next
+    })
+  }
+
+  /** v1.3.0 导入第二步：按勾选的下标提交（题干全文留在主进程） */
+  async function commitPreview(): Promise<void> {
+    if (!preview || picked.size === 0) return
+    setBusy(true)
+    try {
+      const r = await window.tixing.importCommit(preview.id, Array.from(picked))
+      if (!r.ok) {
+        setToast(`导入失败：${msgOf(r.error)}`)
+        return
+      }
+      const { inserted, skipped, imagesSkipped } = r.data
+      const parts = [`已导入 ${inserted} 道`]
+      if (skipped > 0) parts.push(`跳过重复 ${skipped} 道`)
+      if (imagesSkipped > 0) parts.push(`${imagesSkipped} 张图跳过（超 10MB 或找不到）`)
+      setToast(parts.join(' · '))
+      setPreview(null)
+      setPicked(new Set())
       await refresh()
     } finally {
       setBusy(false)
-      if (fileRef.current) fileRef.current.value = ''
-      if (dirRef.current) dirRef.current.value = ''
     }
   }
 
@@ -479,14 +511,12 @@ export default function MainApp(): JSX.Element {
             >
               + 新建
             </button>
-            <button className="ghost" onClick={() => fileRef.current?.click()} disabled={busy}>
+            <button className="ghost" onClick={() => void openPreview('files')} disabled={busy}>
               导入 .md 文件
             </button>
-            <button className="ghost" onClick={() => dirRef.current?.click()} disabled={busy}>
+            <button className="ghost" onClick={() => void openPreview('dir')} disabled={busy}>
               导入文件夹
             </button>
-            <input ref={fileRef} type="file" accept=".md,.markdown,.txt" multiple hidden onChange={(e) => void handleFiles(e.target.files)} />
-            <input ref={dirRef} type="file" hidden onChange={(e) => void handleFiles(e.target.files)} />
           </div>
         </aside>
 
@@ -586,6 +616,50 @@ export default function MainApp(): JSX.Element {
         <div className="grow" />
         <span>{snap?.dnd ? `免打扰中 · ${snap.dndResumeText} 恢复` : settings?.enabled ? '' : '定时弹窗已暂停'}</span>
       </footer>
+
+      {preview && (
+        <div className="modal-mask" onClick={() => setPreview(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>导入预览</h3>
+            <p className="modal-stat">
+              解析 {preview.files} 个文件 · {preview.items.length} 道题
+              {preview.items.some((i) => i.duplicate) &&
+                ` · 重复 ${preview.items.filter((i) => i.duplicate).length} 道（灰显不可勾）`}
+              {preview.failedFiles > 0 && ` · ${preview.failedFiles} 个文件无题目或读取失败`}
+            </p>
+            <div className="modal-list">
+              {preview.items.map((it) => (
+                <label key={it.index} className={'prev-row' + (it.duplicate ? ' dup' : '')} title={it.source}>
+                  <input
+                    type="checkbox"
+                    disabled={it.duplicate}
+                    checked={picked.has(it.index)}
+                    onChange={() => togglePick(it.index)}
+                  />
+                  <span className="prev-title">{it.title || '（无标题）'}</span>
+                  {it.tags.map((t) => (
+                    <span key={t} className="tag">
+                      {t}
+                    </span>
+                  ))}
+                  <div className="grow" />
+                  <span className="prev-meta">D={it.difficulty}</span>
+                  {it.images > 0 && <span className="prev-meta">🖼{it.images}</span>}
+                  {it.duplicate && <span className="prev-dup">重复</span>}
+                </label>
+              ))}
+            </div>
+            <div className="actions">
+              <button className="primary" disabled={busy || picked.size === 0} onClick={() => void commitPreview()}>
+                导入 {picked.size} 道
+              </button>
+              <button className="ghost" onClick={() => setPreview(null)}>
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

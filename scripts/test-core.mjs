@@ -13,7 +13,7 @@ function run(cmd, args, extraEnv = {}) {
   if (r.status !== 0) process.exit(r.status ?? 1)
 }
 
-console.log('→ 编译 db.ts / scheduler.ts / settings.ts')
+console.log('→ 编译 db.ts / scheduler.ts / settings.ts / hash.ts')
 run(process.execPath, [
   'node_modules/esbuild/bin/esbuild',
   'src/main/db.ts',
@@ -32,6 +32,15 @@ run(process.execPath, [
   '--platform=node',
   '--format=cjs',
   '--outfile=tmp/testbuild/settings.js'
+])
+// v1.3：断言里要独立调用 contentHash，确认回填与入库同一口径
+run(process.execPath, [
+  'node_modules/esbuild/bin/esbuild',
+  'src/shared/hash.ts',
+  '--bundle',
+  '--platform=node',
+  '--format=cjs',
+  '--outfile=tmp/testbuild/hash.js'
 ])
 
 console.log('→ 运行核心断言（Electron Node，ABI 匹配）')

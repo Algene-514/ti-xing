@@ -10,6 +10,7 @@ mkdirSync(TEST_ROOT, { recursive: true })
 
 const { Store, DuplicateQuestionError } = require('../tmp/testbuild/db.js')
 const { pickCandidates } = require('../tmp/testbuild/scheduler.js')
+const { contentHash } = require('../tmp/testbuild/hash.js')
 const {
   INTERVAL_MIN,
   INTERVAL_MAX,
@@ -434,6 +435,143 @@ async function testAsync(name, fn) {
     const good = normalizeSettings({ intervalMin: 45, retention: 0.92 }, cur)
     assert.equal(good.intervalMin, 45)
     assert.equal(good.retention, 0.92)
+  })
+
+  // ===== v1.3：迁移 2→3 / 去重口径 / 入库二次判重 =====
+
+  test('v1.3 迁移：加列 + 回填 + 版本 3，旧全文唯一索引下线', () => {
+    const { store, dir } = fresh()
+    const now = Date.now()
+    // 迁移前（v1）先塞两道老题：它们的 title_text / content_hash 只能是回填来的
+    store.create({ content: '**求** 1+1', answer: '2', analysis: '' }, now)
+    store.create({ content: '求极限 sinx/x', answer: '1', analysis: '洛必达' }, now)
+    store.migrateToV2()
+    assert.equal(store.getUserVersion(), 2)
+
+    const r = store.migrateToV3()
+    assert.equal(r.uniqueIndex, true)
+    assert.equal(store.getUserVersion(), 3)
+
+    const rows = store.inner().prepare('SELECT content, title_text, content_hash FROM question ORDER BY id').all()
+    assert.equal(rows.length, 2)
+    for (const row of rows) {
+      assert.ok(row.title_text, `title_text 应已回填: ${row.content}`)
+      assert.ok(row.content_hash, `content_hash 应已回填: ${row.content}`)
+      // 回填必须与新导入同一口径（对纯文本求哈希，不是 Markdown 原文）
+      assert.equal(row.content_hash, contentHash(row.content), `回填口径与新导入不一致: ${row.content}`)
+    }
+    assert.equal(rows[0].title_text, '求 1+1', 'title_text 应剥掉 Markdown 标记')
+
+    // 索引：旧的下线、新的建上
+    const idx = store.inner().prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='question'").all()
+    const names = idx.map((i) => i.name)
+    assert.ok(!names.includes('idx_question_content'), '旧全文唯一索引必须被删掉')
+    assert.ok(names.includes('idx_question_hash'), '新哈希索引应存在')
+
+    store.close()
+    const reopened = new Store(join(dir, 't.db'))
+    assert.equal(reopened.getUserVersion(), 3, '重新打开不应回退版本')
+    reopened.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.3 迁移幂等：重跑不覆盖已回填的 title_text', () => {
+    const { store, dir } = fresh()
+    const now = Date.now()
+    const id = store.create({ content: '原题干', answer: '', analysis: '' }, now)
+    store.migrateToV2()
+    store.migrateToV3()
+    // 模拟用户后来手改过标题 / 或者版本已升级但回填未覆盖
+    store.inner().prepare('UPDATE question SET title_text = ? WHERE id = ?').run('人工标题', id)
+    store.migrateToV3() // 再跑一次
+    const row = store.inner().prepare('SELECT title_text FROM question WHERE id = ?').get(id)
+    assert.equal(row.title_text, '人工标题', '非 NULL 的行不该被重新回填')
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.3 导入：创建时写入 title_text / content_hash 与 difficulty', () => {
+    const { store, dir } = fresh()
+    store.migrateToV2()
+    store.migrateToV3()
+    const now = Date.now()
+    const id = store.create({ content: '**求** 1+1', answer: '2', analysis: '', difficulty: 3 }, now)
+    const row = store.getRow(id)
+    assert.equal(row.title_text, '求 1+1')
+    assert.equal(row.content_hash, contentHash('**求** 1+1'))
+    assert.equal(row.content_hash, contentHash('求 1+1'), '标记不同、纯文本相同 → 同一指纹')
+    assert.equal(row.d, 3, 'difficulty 决定新题 D 初始值')
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.3 导入：预览判重 findExistingHashes 命中已库题', () => {
+    const { store, dir } = fresh()
+    store.migrateToV2()
+    store.migrateToV3()
+    const now = Date.now()
+    store.create({ content: '已有题', answer: '', analysis: '' }, now)
+    const hit = store.findExistingHashes([contentHash('已有题'), contentHash('新题')])
+    assert.equal(hit.size, 1)
+    assert.ok(hit.has(contentHash('已有题')))
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.3 导入：预览到提交之间被插了同题 → 入库二次判定拦下', () => {
+    const { store, dir } = fresh()
+    store.migrateToV2()
+    store.migrateToV3()
+    const now = Date.now()
+    const item = {
+      content: '并发题',
+      answer: 'A',
+      analysis: '',
+      tags: [],
+      difficulty: 5,
+      contentHash: contentHash('并发题'),
+      titleText: '并发题'
+    }
+    const first = store.importItems([item], now)
+    assert.equal(first.inserted, 1)
+    // 模拟「预览时库里还没有，提交时已经有了」
+    const second = store.importItems([item], now)
+    assert.equal(second.inserted, 0)
+    assert.equal(second.skipped, 1)
+    assert.equal(store.totals(now).total, 1)
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.3 导入：frontmatter 标签与难度随题入库', () => {
+    const { store, dir } = fresh()
+    store.migrateToV2()
+    store.migrateToV3()
+    const now = Date.now()
+    const md = '---\ntags: [高数, 极限]\ndifficulty: 7\n---\n# 题目\n求极限\n# 答案\n1'
+    const r = store.importFiles([{ name: 'a.md', text: md }], now)
+    assert.equal(r.inserted, 1)
+    const row = store.inner().prepare('SELECT d, title_text FROM question').get()
+    assert.equal(row.d, 7)
+    assert.equal(row.title_text, '求极限')
+    const tags = store.getTags().map((t) => t.name).sort()
+    assert.deepEqual(tags, ['极限', '高数'].sort())
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.3 去重：同一道题换 Markdown 写法再导入 → 跳过', () => {
+    const { store, dir } = fresh()
+    store.migrateToV2()
+    store.migrateToV3()
+    const now = Date.now()
+    assert.equal(store.importFiles([{ name: 'a.md', text: '# 题目\n求 1+1\n# 答案\n2' }], now).inserted, 1)
+    // 粗体 / 换行 / 图片引用的写法差异不该造出第二道题
+    const again = store.importFiles([{ name: 'b.md', text: '# 题目\n**求** 1+1  \n\n# 答案\n2' }], now)
+    assert.equal(again.inserted, 0)
+    assert.equal(again.skipped, 1)
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
   })
 
   console.log(`\n全部 ${passed} 条核心断言通过`)

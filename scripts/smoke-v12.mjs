@@ -4,7 +4,7 @@
 // 经验：CDP 对同一 target 的重复连接会被拒。这里只连一次主窗口 ws，后续复用同一连接多次求值；
 // 数据层断言全部通过 window.tixing IPC 驱动（不是每步都读 DOM）。
 import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -13,6 +13,8 @@ const isWin = process.platform === 'win32'
 const electron = join(root, 'node_modules', 'electron', 'dist', isWin ? 'electron.exe' : 'electron')
 const tmp = join(root, 'tmp')
 mkdirSync(tmp, { recursive: true })
+// 清库：这个脚本用固定路径，不清的话第二次跑会全部撞 DUPLICATE（2026-11-25 踩过）
+for (const suffix of ['', '-wal', '-shm']) rmSync(join(tmp, 'smoke-v12.db' + suffix), { force: true })
 
 const PORT = 9338
 const LOCK_PORT = 39585

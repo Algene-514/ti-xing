@@ -1,17 +1,25 @@
 import { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, powerMonitor, screen } from 'electron'
-import { appendFileSync, copyFileSync, existsSync, rmSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { DuplicateQuestionError, Store } from './db'
 import { pickCandidates } from './scheduler'
+import { countImageRefs, rewriteImages } from './assets'
 import { toView } from '../shared/derive'
 import { dndResumeAt, fmtHHMM, inDnd, parseHHMM } from '../shared/dnd'
 import { normalizeSettings } from '../shared/settings'
 import { computeBatchSize } from '../shared/srs'
-import type { Res } from '../shared/api'
+import { parseDocument } from '../shared/parse'
+import { contentHash } from '../shared/hash'
+import { titleTextOf } from '../shared/plain'
 import type {
   FilterKey,
+  ImportCommitItem,
+  ImportCommitResult,
   ImportFile,
+  ImportPreview,
+  ImportPreviewItem,
   LaunchResult,
   QuestionInput,
   QuizEmptyReason,
@@ -20,6 +28,7 @@ import type {
   Settings,
   SnoozeState
 } from '../shared/types'
+import type { Res } from '../shared/api'
 
 /** 启动日志（仅当设置 TIXING_LOG 时写文件；GUI 进程的 console 在 Windows 上不可见） */
 const LOG_FILE = process.env.TIXING_LOG
@@ -144,6 +153,7 @@ async function bootstrap(): Promise<void> {
   store = new Store(dbFilePath())
   log('store ready')
   await ensureV2Migration()
+  await ensureV3Migration()
   registerIpc()
   log('ipc registered')
   createTray()
@@ -227,6 +237,48 @@ async function ensureV2Migration(): Promise<void> {
       type: 'error',
       message: '标签库升级失败',
       detail: `建表失败，数据库保持 user_version = 1。\n\n${msg}`,
+      buttons: ['好']
+    })
+  }
+}
+
+// ---------- v1.3 §3：user_version 2 → 3（先备份；备份失败中止） ----------
+
+async function ensureV3Migration(): Promise<void> {
+  if (!store) return
+  const version = store.getUserVersion()
+  if (version >= 3) return
+  if (version !== 2) {
+    log('unexpected user_version, skip v3 migration:', version)
+    return
+  }
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  const backupPath = join(app.getPath('userData'), `ti-xing-backup-v3-${stamp}.db`)
+  try {
+    await store.backup(backupPath)
+    log('v3 backup ok:', backupPath)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v3 migration aborted: backup failed', msg)
+    void dialog.showMessageBox({
+      type: 'error',
+      message: '导入功能升级未完成',
+      detail: `升级前备份失败，已中止迁移（题库与复习记录不受影响，下次启动会重试）。\n\n${msg}`,
+      buttons: ['好']
+    })
+    return
+  }
+  try {
+    const r = store.migrateToV3()
+    log('migrated to user_version = 3, unique index =', r.uniqueIndex)
+    if (!r.uniqueIndex) log('WARN: 老库存在纯文本重复题，去重索引降级为非唯一（应用层判重）')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v3 migration failed', msg)
+    void dialog.showMessageBox({
+      type: 'error',
+      message: '导入功能升级失败',
+      detail: `加列/回填失败，数据库保持 user_version = 2。\n\n${msg}`,
       buttons: ['好']
     })
   }
@@ -676,6 +728,177 @@ async function doRestore(): Promise<void> {
   app.exit(0)
 }
 
+// ---------- v1.3.0 导入：选文件 → 预览（解析+判重）→ 勾选 → 提交 ----------
+//
+// 为什么解析放主进程：图片要拿到真实路径才能复制，且 200 文件 3 秒的预算要求少一次 IPC 往返。
+// 渲染层只拿展示字段，提交时回传下标 —— 题干全文与指纹都留在主进程，省流量也防篡改。
+
+interface PendingItem extends ImportCommitItem {
+  /** 图片相对路径的解析基准（源文件所在目录） */
+  baseDir: string
+  /** 来源文件名，仅供预览显示 */
+  source: string
+}
+
+const pendingPreviews = new Map<string, { createdAt: number; items: PendingItem[] }>()
+const PREVIEW_TTL_MS = 10 * 60_000
+const MAX_SCAN_FILES = 5000
+const IMPORT_EXT = /\.(md|markdown|txt)$/i
+
+function assetsDirPath(): string {
+  return join(app.getPath('userData'), 'assets')
+}
+
+function collectMarkdown(root: string, out: string[], depth = 0): void {
+  if (depth > 12 || out.length >= MAX_SCAN_FILES) return
+  let entries: import('node:fs').Dirent[]
+  try {
+    entries = readdirSync(root, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const e of entries) {
+    if (out.length >= MAX_SCAN_FILES) return
+    if (e.name.startsWith('.')) continue // .obsidian / .trash 不扫
+    const full = join(root, e.name)
+    if (e.isDirectory()) collectMarkdown(full, out, depth + 1)
+    else if (IMPORT_EXT.test(e.name)) out.push(full)
+  }
+}
+
+/** 清掉超时的预览，避免用户反复点导入把主进程内存吃满 */
+function sweepPreviews(now: number): void {
+  for (const [id, p] of pendingPreviews) {
+    if (now - p.createdAt > PREVIEW_TTL_MS) pendingPreviews.delete(id)
+  }
+}
+
+async function previewImport(kind: 'files' | 'dir', explicitPaths?: string[]): Promise<ImportPreview | null> {
+  if (!store) throw new Error('数据库未就绪')
+  let filePaths: string[]
+  if (explicitPaths && explicitPaths.length > 0) {
+    // 自动化冒烟 / 将来的拖拽入口：渲染层已经拿到路径，不必再弹对话框
+    filePaths = explicitPaths
+  } else {
+    const opts = {
+      title: kind === 'dir' ? '选择要导入的文件夹' : '选择要导入的 Markdown 文件',
+      properties: (kind === 'dir' ? ['openDirectory'] : ['openFile', 'multiSelections']) as (
+        | 'openFile'
+        | 'multiSelections'
+        | 'openDirectory'
+      )[],
+      filters: kind === 'dir' ? undefined : [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }]
+    }
+    const picked = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+    if (picked.canceled || picked.filePaths.length === 0) return null
+    filePaths = picked.filePaths
+  }
+
+  const files: string[] = []
+  for (const p of filePaths) {
+    try {
+      if (statSync(p).isDirectory()) collectMarkdown(p, files)
+      else if (IMPORT_EXT.test(p)) files.push(p)
+    } catch {
+      /* 路径失效：跳过 */
+    }
+  }
+  if (files.length === 0) return null
+
+  const items: PendingItem[] = []
+  let failedFiles = 0
+  for (const file of files) {
+    let text: string
+    try {
+      text = readFileSync(file, 'utf8')
+    } catch {
+      failedFiles++
+      continue
+    }
+    let parsed: ReturnType<typeof parseDocument>
+    try {
+      parsed = parseDocument(text, basename(file))
+    } catch {
+      failedFiles++
+      continue
+    }
+    if (parsed.length === 0) failedFiles++
+    const baseDir = dirname(file)
+    const source = basename(file)
+    for (const p of parsed) {
+      const content = p.content.trim()
+      if (!content) continue
+      items.push({
+        content,
+        answer: p.answer,
+        analysis: p.analysis,
+        tags: p.tags,
+        difficulty: p.difficulty,
+        contentHash: contentHash(content),
+        titleText: titleTextOf(content),
+        baseDir,
+        source
+      })
+    }
+  }
+
+  const existing = store.findExistingHashes(items.map((i) => i.contentHash))
+  const now = Date.now()
+  sweepPreviews(now)
+  const id = randomUUID()
+  pendingPreviews.set(id, { createdAt: now, items })
+
+  const previewItems: ImportPreviewItem[] = items.map((it, index) => ({
+    index,
+    title: it.titleText,
+    tags: it.tags,
+    difficulty: it.difficulty,
+    images: countImageRefs(it.content) + countImageRefs(it.answer) + countImageRefs(it.analysis),
+    duplicate: existing.has(it.contentHash),
+    source: it.source
+  }))
+  return { id, files: files.length, failedFiles, items: previewItems }
+}
+
+function commitImport(previewId: string, indices: number[]): ImportCommitResult {
+  if (!store) throw new Error('数据库未就绪')
+  const pending = pendingPreviews.get(previewId)
+  if (!pending) throw new Error('预览已失效，请重新选择文件')
+  pendingPreviews.delete(previewId)
+
+  const assetsDir = assetsDirPath()
+  const prepared: ImportCommitItem[] = []
+  let imagesCopied = 0
+  let imagesSkipped = 0
+
+  for (const i of indices ?? []) {
+    if (!Number.isInteger(i) || i < 0 || i >= pending.items.length) continue
+    const it = pending.items[i]
+    const ctx = { assetsDir, baseDir: it.baseDir }
+    const c = rewriteImages(it.content, ctx)
+    const a = rewriteImages(it.answer, ctx)
+    const an = rewriteImages(it.analysis, ctx)
+    imagesCopied += c.copied + a.copied + an.copied
+    imagesSkipped += c.skipped + a.skipped + an.skipped
+    // 改写后必须重算：入库的 content 与 content_hash 必须同源，
+    // 否则下次导入同一文件时判重会对不上（shared/plain.ts 的契约保证两者相等）
+    const hash = contentHash(c.text)
+    if (hash !== it.contentHash) log('WARN: 图片改写改变了题干指纹', it.titleText)
+    prepared.push({
+      content: c.text,
+      answer: a.text,
+      analysis: an.text,
+      tags: it.tags,
+      difficulty: it.difficulty,
+      contentHash: hash,
+      titleText: titleTextOf(c.text)
+    })
+  }
+
+  const r = store.importItems(prepared, Date.now())
+  return { ...r, imagesCopied, imagesSkipped }
+}
+
 // ---------- IPC ----------
 
 function wrap<T>(fn: () => T): Res<T> {
@@ -717,6 +940,16 @@ function registerIpc(): void {
     })
   )
   ipcMain.handle('db:import', (_e, files: ImportFile[]) => wrap(() => store!.importFiles(files ?? [], Date.now())))
+  // v1.3.0：预览与提交分成两步，中间由主进程持有解析结果（渲染层只回传下标）
+  ipcMain.handle('import:preview', (_e, kind: 'files' | 'dir', paths?: string[] | string) =>
+    wrapAsync(() => {
+      const explicit = Array.isArray(paths) ? paths : typeof paths === 'string' && paths ? [paths] : undefined
+      return previewImport(kind === 'dir' ? 'dir' : 'files', explicit)
+    })
+  )
+  ipcMain.handle('import:commit', (_e, previewId: string, indices: number[]) =>
+    wrap(() => commitImport(String(previewId ?? ''), Array.isArray(indices) ? indices : []))
+  )
   ipcMain.handle('db:tags', () => wrap(() => store!.getTags()))
 
   ipcMain.handle('settings:get', () => wrap(() => store!.getSettings()))

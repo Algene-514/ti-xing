@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3'
 import type {
+  ImportCommitItem,
   ImportFile,
   ImportResult,
   QuestionInput,
@@ -12,7 +13,9 @@ import { TAG_MAX_LEN } from '../shared/types'
 import { compareByR, startOfToday, toView } from '../shared/derive'
 import { localDateKey } from '../shared/dnd'
 import { calculateNextReview, R_NEW, type Rating } from '../shared/srs'
-import { parseMarkdown } from '../shared/md'
+import { normalizeDifficulty, parseDocument } from '../shared/parse'
+import { contentHash } from '../shared/hash'
+import { titleTextOf } from '../shared/plain'
 
 const DAY = 86_400_000
 
@@ -46,6 +49,8 @@ export class Store {
   private db: Database.Database
   /** user_version >= 2：标签表可用。备份失败导致迁移中止时为 false（v1.2 §4） */
   private v2Ready: boolean
+  /** user_version >= 3：title_text / content_hash 可用。迁移中止时降级为 v1 的去重方式 */
+  private v3Ready: boolean
 
   constructor(path: string) {
     this.path = path
@@ -55,6 +60,7 @@ export class Store {
     this.db.pragma('foreign_keys = ON') // better-sqlite3 默认关闭，不开级联等于没写
     this.migrate()
     this.v2Ready = this.getUserVersion() >= 2
+    this.v3Ready = this.getUserVersion() >= 3
   }
 
   inner(): Database.Database {
@@ -99,11 +105,21 @@ export class Store {
     this.db.pragma('user_version = 1')
   }
 
-  // ---------- 迁移（v1.2 §4） ----------
+  // ---------- 迁移（v1.2 §4 / v1.3 §3） ----------
 
   /** 当前 PRAGMA user_version */
   getUserVersion(): number {
     return this.db.pragma('user_version', { simple: true }) as number
+  }
+
+  /** v3 是否可用（列已建、可写 title_text / content_hash） */
+  isV3Ready(): boolean {
+    return this.v3Ready
+  }
+
+  private hasColumn(table: string, column: string): boolean {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
+    return cols.some((c) => c.name === column)
   }
 
   /**
@@ -129,6 +145,47 @@ export class Store {
     })
     tx()
     this.v2Ready = true
+  }
+
+  /**
+   * v2 → v3（v1.3 草案 §3）：只加列 + 回填，不建新表。
+   * 调用方必须先成功备份，备份失败不得调用；事务失败整体回滚、user_version 保持 2。
+   *
+   * 顺序：加列 → 回填 → 推版本 →（事务外）建去重索引。
+   * 唯一索引放事务外：老库若真有「纯文本相同」的重复题，建 UNIQUE 会失败，
+   * 此时退化为普通索引，迁移本身不回滚 —— 否则用户永远升不上来。
+   */
+  migrateToV3(): { uniqueIndex: boolean } {
+    const tx = this.db.transaction(() => {
+      if (!this.hasColumn('question', 'title_text')) {
+        this.db.exec('ALTER TABLE question ADD COLUMN title_text TEXT')
+      }
+      if (!this.hasColumn('question', 'content_hash')) {
+        this.db.exec('ALTER TABLE question ADD COLUMN content_hash TEXT')
+      }
+      // 旧去重机制下线：v1 遗留的题干原文全文唯一索引。留着会让 skipped 有两个来源。
+      this.db.exec('DROP INDEX IF EXISTS idx_question_content')
+
+      // 幂等回填：只补还没填的行，重跑不会覆盖用户后续编辑
+      const rows = this.db
+        .prepare('SELECT id, content FROM question WHERE title_text IS NULL OR content_hash IS NULL')
+        .all() as { id: number; content: string }[]
+      const upd = this.db.prepare('UPDATE question SET title_text = ?, content_hash = ? WHERE id = ?')
+      for (const r of rows) upd.run(titleTextOf(r.content), contentHash(r.content), r.id)
+
+      this.db.pragma('user_version = 3')
+    })
+    tx()
+
+    let uniqueIndex = true
+    try {
+      this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_question_hash ON question(content_hash)')
+    } catch {
+      uniqueIndex = false
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_question_hash ON question(content_hash)')
+    }
+    this.v3Ready = true
+    return { uniqueIndex }
   }
 
   // ---------- 设置 ----------
@@ -305,13 +362,17 @@ export class Store {
   create(input: QuestionInput, now: number): number {
     const content = input.content.trim()
     if (!content) throw new Error('题目不能为空')
+    const d = normalizeDifficulty(input.difficulty)
+    const extraCols = this.v3Ready ? ', title_text, content_hash' : ''
+    const extraVals = this.v3Ready ? ', ?, ?' : ''
     const tx = this.db.transaction(() => {
-      const info = this.db
-        .prepare(
-          `INSERT INTO question (content, answer, analysis, n, s, d, last_reviewed_at, next_due, created_at, updated_at)
-           VALUES (?, ?, ?, 0, 1.0, 5.0, NULL, NULL, ?, ?)`
-        )
-        .run(content, input.answer.trim(), input.analysis.trim(), now, now)
+      const stmt = this.db.prepare(
+        `INSERT INTO question (content, answer, analysis, n, s, d, last_reviewed_at, next_due, created_at, updated_at${extraCols})
+         VALUES (?, ?, ?, 0, 1.0, ?, NULL, NULL, ?, ?${extraVals})`
+      )
+      const args: (string | number)[] = [content, input.answer.trim(), input.analysis.trim(), d, now, now]
+      if (this.v3Ready) args.push(titleTextOf(content), contentHash(content))
+      const info = stmt.run(...args)
       const id = Number(info.lastInsertRowid)
       this.setQuestionTags(id, input.tags)
       return id
@@ -327,10 +388,14 @@ export class Store {
   update(id: number, input: QuestionInput, now: number): void {
     const content = input.content.trim()
     if (!content) throw new Error('题目不能为空')
+    const extra = this.v3Ready ? ', title_text = ?, content_hash = ?' : ''
     const tx = this.db.transaction(() => {
+      const args: (string | number)[] = [content, input.answer.trim(), input.analysis.trim(), now]
+      if (this.v3Ready) args.push(titleTextOf(content), contentHash(content))
+      args.push(id)
       this.db
-        .prepare('UPDATE question SET content = ?, answer = ?, analysis = ?, updated_at = ? WHERE id = ?')
-        .run(content, input.answer.trim(), input.analysis.trim(), now, id)
+        .prepare(`UPDATE question SET content = ?, answer = ?, analysis = ?, updated_at = ?${extra} WHERE id = ?`)
+        .run(...args)
       this.setQuestionTags(id, input.tags)
     })
     try {
@@ -412,38 +477,110 @@ export class Store {
 
   // ---------- 导入 ----------
 
-  /** 整次导入包在一个事务里：任一条数据库错误 → 全部回滚 */
-  importFiles(files: ImportFile[], now: number): ImportResult {
-    const stmt = this.db.prepare(
-      `INSERT OR IGNORE INTO question (content, answer, analysis, n, s, d, last_reviewed_at, next_due, created_at, updated_at)
-       VALUES (?, ?, ?, 0, 1.0, 5.0, NULL, NULL, ?, ?)`
+  /**
+   * v1.3 预览判重：给定一批指纹，返回库里已存在的那些（分批 IN，避开参数上限）。
+   * 只用于预览灰显；真正入库时 importItems 会再判一次。
+   */
+  findExistingHashes(hashes: string[]): Set<string> {
+    const out = new Set<string>()
+    if (!this.v3Ready || hashes.length === 0) return out
+    const uniq = Array.from(new Set(hashes))
+    const CHUNK = 400
+    for (let i = 0; i < uniq.length; i += CHUNK) {
+      const part = uniq.slice(i, i + CHUNK)
+      const marks = part.map(() => '?').join(',')
+      const rows = this.db
+        .prepare(`SELECT content_hash AS h FROM question WHERE content_hash IN (${marks})`)
+        .all(...part) as { h: string }[]
+      for (const r of rows) out.add(r.h)
+    }
+    return out
+  }
+
+  /**
+   * v1.3 入库：整次导入一个事务（任一条数据库错误 → 全部回滚）。
+   * 事务内按 content_hash 再判一次重 —— 预览之后题库可能被另一窗口改过。
+   */
+  importItems(items: ImportCommitItem[], now: number): ImportResult {
+    let inserted = 0
+    let skipped = 0
+    let failed = 0
+
+    const extraCols = this.v3Ready ? ', title_text, content_hash' : ''
+    const extraVals = this.v3Ready ? ', ?, ?' : ''
+    const ins = this.db.prepare(
+      `INSERT OR IGNORE INTO question (content, answer, analysis, n, s, d, last_reviewed_at, next_due, created_at, updated_at${extraCols})
+       VALUES (?, ?, ?, 0, 1.0, ?, NULL, NULL, ?, ?${extraVals})`
     )
+    const exists = this.v3Ready ? this.db.prepare('SELECT 1 FROM question WHERE content_hash = ?') : null
+
     const tx = this.db.transaction((): ImportResult => {
-      let inserted = 0
-      let skipped = 0
-      let failed = 0
-      for (const f of files) {
-        let parsed: ReturnType<typeof parseMarkdown>
-        try {
-          parsed = parseMarkdown(f.text)
-        } catch {
+      for (const it of items) {
+        const content = it.content.trim()
+        if (!content) {
           failed++
           continue
         }
-        for (const item of parsed) {
-          const content = item.content.trim()
-          if (!content) {
-            failed++
-            continue
-          }
-          const info = stmt.run(content, item.answer.trim(), item.analysis.trim(), now, now)
-          if (info.changes > 0) inserted++
-          else skipped++
+        if (exists && it.contentHash && exists.get(it.contentHash)) {
+          skipped++
+          continue
+        }
+        const args: (string | number)[] = [
+          content,
+          it.answer.trim(),
+          it.analysis.trim(),
+          normalizeDifficulty(it.difficulty),
+          now,
+          now
+        ]
+        if (this.v3Ready) args.push(it.titleText || titleTextOf(content), it.contentHash || contentHash(content))
+        const info = ins.run(...args)
+        if (info.changes > 0) {
+          this.setQuestionTags(Number(info.lastInsertRowid), it.tags)
+          inserted++
+        } else {
+          skipped++ // 唯一索引兜底命中（并发写入 / 哈希碰撞）
         }
       }
       return { inserted, skipped, failed }
     })
     return tx()
+  }
+
+  /**
+   * v1.x 兼容入口：吃原始 Markdown 文本，内部解析后走 importItems。
+   * v1.3 的预览流程不经过这里（主进程已经解析过了），保留它给旧调用方与测试。
+   */
+  importFiles(files: ImportFile[], now: number): ImportResult {
+    const items: ImportCommitItem[] = []
+    let failed = 0
+    for (const f of files) {
+      let parsed: ReturnType<typeof parseDocument>
+      try {
+        parsed = parseDocument(f.text, f.name)
+      } catch {
+        failed++
+        continue
+      }
+      for (const p of parsed) {
+        const content = p.content.trim()
+        if (!content) {
+          failed++
+          continue
+        }
+        items.push({
+          content,
+          answer: p.answer,
+          analysis: p.analysis,
+          tags: p.tags,
+          difficulty: p.difficulty,
+          contentHash: contentHash(content),
+          titleText: titleTextOf(content)
+        })
+      }
+    }
+    const r = this.importItems(items, now)
+    return { inserted: r.inserted, skipped: r.skipped, failed: r.failed + failed }
   }
 
   // ---------- 备份 ----------
