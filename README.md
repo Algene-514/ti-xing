@@ -37,6 +37,7 @@
 | 数据 | 题库 / 复习日志 / 设置三张表；WAL 模式；备份与恢复走 SQLite 官方 API |
 | 标签与搜索 | 标签（逗号输入、列表前 3 折叠 +N、单选筛选）；LIKE 搜索题干 / 答案 / 解析 / 标签名，多词 AND |
 | 导入 | `.md` / `.txt` 单文件或整个文件夹；frontmatter（标签/难度）；多题块切分；` ```quiz ` 围栏块；图片资产；导入预览与勾选；按题干纯文本去重 |
+| AI 出题 | 选一篇笔记 → 调你自己的 OpenAI 兼容接口（DeepSeek / 通义 / Kimi / **本地 Ollama**）出题 → **走导入预览勾选后才入库**，标签取自笔记 |
 
 ### 主窗口快捷键
 
@@ -192,18 +193,39 @@ scripts/      冒烟（25 条行为断言）、预编译包、图标、打包核
 ```bash
 npm run test:parse  # 28 条：Markdown 解析（frontmatter/分块/quiz 块）+ 纯文本口径 + 去重指纹
 npm run test:assets # 9 条：图片改写、10MB 上限、改写前后指纹一致
+npm run test:llm    # 17 条：模型输出清洗（围栏/寒暄/空题/超量）+ 请求层（mock 服务：超时/401/5xx 重试）
 npm run test:srs    # 16 条：公式、常量、8 连对序列、间隔截断
 npm run test:dnd    # 9 条：免打扰（重点跨午夜）
-npm run test:core   # 30 条：真实 SQLite 集成（调度/评分/日志/导入去重/标签/迁移 2→3/设置范围）
-npm test            # 以上全部（92 条）
+npm run test:core   # 33 条：真实 SQLite 集成（调度/评分/日志/导入去重/标签/迁移 2→3→4/来源标记/设置范围）
+npm test            # 以上全部（112 条）
 npm run bench:import  # 200 文件导入预算（草案要求 3 秒内出预览）
 
 node scripts/smoke-v11.mjs  # 25 条界面行为断言（需开发版窗口 + CDP）
 node scripts/smoke-v12.mjs  # 17 条：标签/搜索/快捷键/新建入口
 node scripts/smoke-v13.mjs  # 30 条：导入闭环（预览→提交→资产落盘→重复全跳过）
+node scripts/smoke-v14.mjs  # 25 条：AI 出题闭环（本地 mock 模型服务，不出网；含 Key 加密落库校验）
+node scripts/verify-v13.mjs # 12 条：对打包产物核验（自动找最新 dist-v*，自己起绿色版）
 ```
 
-合计 92 条单元/集成断言 + 72 条界面冒烟断言（smoke-v11 25 + smoke-v12 17 + smoke-v13 30）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
+合计 112 条单元/集成断言 + 97 条界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
+
+## 用 AI 出题
+
+主窗口左下「AI 设置」填三样：接口地址、模型名、API Key。接口要兼容 OpenAI（`POST {base_url}/chat/completions`）：
+
+| 服务 | base_url | 模型示例 |
+|---|---|---|
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| 本地 Ollama | `http://127.0.0.1:11434/v1` | `qwen2.5` |
+
+然后「AI 出题…」选一篇 `.md` → 等 30–60 秒 → 在弹出的预览里勾选 → 入库。
+
+- **Key 用系统加密（Windows DPAPI）存**，界面上只显示掩码；备份出去的 `.db` 解不开它
+- 模型出的题**不会自动入库**，必须你逐条勾选——这是唯一的质量闸门
+- 标签优先取笔记 frontmatter 的 `tags`，没有就用文件名；难度统一 5（笔记难度推不出来，不猜）
+- 笔记超过 8000 字只取前 8000 字，预览顶部会提示
+- 用 Ollama 的话全程离线，不发出任何网络请求
 
 ## 打包
 
@@ -221,12 +243,13 @@ $env:TMP = '<项目>/tmp/nsis-tmp'; $env:TEMP = $env:TMP
 $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 ```
 
-产物：`dist-v130/tixing-setup-1.3.0.exe`（NSIS）与 `dist-v130/win-unpacked/`（绿色版，复制到英文路径可直接运行）。
+产物：`dist-v140/tixing-setup-1.4.0.exe`（NSIS）与 `dist-v140/win-unpacked/`（绿色版，复制到英文路径可直接运行）。
 
 ## 已知限制
 
 - **仅 Windows 验证过**；Linux/macOS 未测试。
-- 导入已支持 frontmatter / 图片资产 / 预览勾选，但**公式与 Markdown 还没渲染**（题干在列表与弹窗里是纯文本，`asset://` 图片也还显示不出来）——这是 v1.3.1 的范围。
+- 导入已支持 frontmatter / 图片资产 / 预览勾选，但**图片还显示不出来、公式与 Markdown 也没渲染**（列表与弹窗里都是纯文本，`asset://` 引用是一串字）——这是 v1.5 的范围。
+- AI 出题**只做草稿**：模型出的题必须过预览勾选才入库；同一篇笔记重跑可能出近似但不相同的题（纯文本去重抓不到换说法）。
 - 应用 exe 暂用 Electron 默认图标（无代码签名证书，`signAndEditExecutable: false`）。
 - 界面暂无多语言。
 
@@ -240,9 +263,13 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 | v1.2 | ✅ | 标签（最小版）、标签筛选、LIKE 搜索增强、窗口内快捷键、独立新建入口 |
 | **v1.2.1** | ✅ | 间隔与保持率自定义（10–240 分钟 / 60–99%，失焦或回车提交，越界回退） |
 | **v1.3.0** | 🧪 待验收 | 录题包·导入：Obsidian frontmatter、` ```quiz ` 围栏块、图片资产（asset://）、导入预览与勾选、按纯文本去重、迁移 2→3 |
-| v1.3.1 | 🧭 顺延 | 渲染：KaTeX 公式 + 基础 Markdown + `asset://` 图片显示（编辑页两栏预览） |
+| **v1.4.0** | 🧪 待验收 | AI 草稿出题：自带 API Key（`safeStorage` 加密存）、OpenAI 兼容接口、复用导入预览勾选、迁移 3→4（`source` 列） |
+| v1.5.0 | 🧭 下一步 | 图片闭环：`asset://` 协议 + 三处显示 + 编辑器粘贴/拖拽插图 |
+| v1.3.1 | 🧭 顺延 | KaTeX 公式 + 基础 Markdown 渲染 |
 
-**明确不做**（防止功能膨胀，写下来就不加了）：统计图表 / 遗忘曲线、云同步与多设备、AI 出题、富文本编辑器、主题皮肤、连续天数与成就系统——这是刷题 App 的性格，不是题醒的。
+**明确不做**（防止功能膨胀，写下来就不加了）：统计图表 / 遗忘曲线、云同步与多设备、富文本编辑器、主题皮肤、连续天数与成就系统——这是刷题 App 的性格，不是题醒的。
+
+**已破例**（附依据，别再当红线引用）：~~AI 出题~~ → v1.4.0，只做草稿生成 + 预览勾选，依据见 [DEVELOPMENT.md](DEVELOPMENT.md) §v1.4.0。
 
 ## 开发文档
 

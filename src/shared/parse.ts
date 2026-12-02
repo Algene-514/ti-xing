@@ -183,27 +183,28 @@ export function scanBody(body: string): ParsedQuestion[] {
 }
 
 /**
+ * 拆 frontmatter 与正文。坏 YAML 不阻塞：整篇当正文（导入与 AI 出题共用这一处判断）。
+ */
+export function splitFrontmatter(raw: string): { data: Record<string, unknown>; body: string } {
+  if (!/^\uFEFF?---\r?\n/.test(raw)) return { data: {}, body: raw }
+  try {
+    const parsed = matter(raw)
+    // 极少数情况下 --- 是正文分隔线，YAML 吃掉了内容：正文为空就回退
+    if (parsed.content.trim() || !raw.trim()) {
+      return { data: (parsed.data ?? {}) as Record<string, unknown>, body: parsed.content }
+    }
+  } catch {
+    /* 坏 frontmatter：保留整篇 */
+  }
+  return { data: {}, body: raw }
+}
+
+/**
  * 一个文件的完整解析：frontmatter → 正文 → 题块。
  * frontmatter 的 tags / difficulty 作用于该文件的每一道题（草案 §2.1）。
  */
 export function parseDocument(raw: string, source = ''): ParsedItem[] {
-  let body = raw
-  let data: Record<string, unknown> = {}
-
-  // frontmatter 只在首行就是 --- 时才尝试；解析失败不阻塞（整篇当正文）
-  if (/^\uFEFF?---\r?\n/.test(raw)) {
-    try {
-      const parsed = matter(raw)
-      // 极少数情况下 --- 是正文分隔线，YAML 吃掉了内容：正文为空就回退
-      if (parsed.content.trim() || !raw.trim()) {
-        body = parsed.content
-        data = (parsed.data ?? {}) as Record<string, unknown>
-      }
-    } catch {
-      /* 坏 frontmatter：保留整篇 */
-    }
-  }
-
+  const { data, body } = splitFrontmatter(raw)
   const tags = normalizeTags(data.tags ?? data.tag)
   const difficulty = normalizeDifficulty(data.difficulty)
 

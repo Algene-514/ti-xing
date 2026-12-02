@@ -20,7 +20,12 @@ export interface QuestionRow {
   title_text?: string | null
   /** v1.3：题干纯文本指纹，去重唯一口径（见 shared/hash.ts） */
   content_hash?: string | null
+  /** v1.4（user_version 4）：题目来源，便于日后批量清理 AI 生成的废题 */
+  source?: QuestionSource | null
 }
+
+/** v1.4：题目来源 */
+export type QuestionSource = 'manual' | 'import' | 'ai'
 
 export interface QuestionView extends QuestionRow {
   status: Status
@@ -58,6 +63,12 @@ export interface Settings {
   dndEnd: string
   /** v1.1.0 三秒提示条（写死 3，留 key 只为将来调） */
   prenudgeSeconds: number
+  /** v1.4.0 AI 出题：OpenAI 兼容 base_url（空 = 未配置，入口会提示去设置） */
+  llmBaseUrl: string
+  /** v1.4.0 模型名（空则用 DEFAULT_LLM_MODEL） */
+  llmModel: string
+  /** v1.4.0 每次生成题数 1–10 */
+  llmCount: number
 }
 
 export interface StatusSnapshot {
@@ -127,6 +138,8 @@ export interface ImportPreview {
   /** 解析出 0 道题或读失败的文件数 */
   failedFiles: number
   items: ImportPreviewItem[]
+  /** v1.4：预览顶部的一次性提示（如"笔记较长，只用了前 8000 字"） */
+  notice?: string
 }
 
 export interface ImportCommitResult {
@@ -146,6 +159,24 @@ export interface ImportCommitItem {
   difficulty: number
   contentHash: string
   titleText: string
+  /** v1.4：来源标记，缺省 manual */
+  source?: QuestionSource
+}
+
+/** v1.4.0 模型出的一道题（清洗后的结构，与导入管道同构） */
+export interface LlmQuestion {
+  content: string
+  answer: string
+  analysis: string
+}
+
+/** v1.4.0 Key 状态：key 明文永不出主进程，这里只给掩码 */
+export interface LlmKeyState {
+  hasKey: boolean
+  /** 形如 sk-****1a2b；没有 key 时为空串 */
+  hint: string
+  /** safeStorage 是否可用（不可用则拒绝保存明文） */
+  encryptAvailable: boolean
 }
 
 export interface QuestionInput {

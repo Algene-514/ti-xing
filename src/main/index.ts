@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, powerMonitor, screen } from 'electron'
+import { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, powerMonitor, safeStorage, screen } from 'electron'
 import { appendFileSync, copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
 import { basename, dirname, join } from 'node:path'
@@ -6,11 +6,13 @@ import { randomUUID } from 'node:crypto'
 import { DuplicateQuestionError, Store } from './db'
 import { pickCandidates } from './scheduler'
 import { countImageRefs, rewriteImages } from './assets'
+import { generateQuestions, type LlmConfig } from './llm'
 import { toView } from '../shared/derive'
 import { dndResumeAt, fmtHHMM, inDnd, parseHHMM } from '../shared/dnd'
-import { normalizeSettings } from '../shared/settings'
+import { normalizeBaseUrl, normalizeSettings } from '../shared/settings'
 import { computeBatchSize } from '../shared/srs'
-import { parseDocument } from '../shared/parse'
+import { LLM_COUNT_DEFAULT, normalizeQuestions, truncateNote } from '../shared/llmParse'
+import { normalizeTags, parseDocument, splitFrontmatter } from '../shared/parse'
 import { contentHash } from '../shared/hash'
 import { titleTextOf } from '../shared/plain'
 import type {
@@ -21,6 +23,7 @@ import type {
   ImportPreview,
   ImportPreviewItem,
   LaunchResult,
+  LlmKeyState,
   QuestionInput,
   QuizEmptyReason,
   QuizItem,
@@ -154,6 +157,7 @@ async function bootstrap(): Promise<void> {
   log('store ready')
   await ensureV2Migration()
   await ensureV3Migration()
+  await ensureV4Migration()
   registerIpc()
   log('ipc registered')
   createTray()
@@ -279,6 +283,47 @@ async function ensureV3Migration(): Promise<void> {
       type: 'error',
       message: '导入功能升级失败',
       detail: `加列/回填失败，数据库保持 user_version = 2。\n\n${msg}`,
+      buttons: ['好']
+    })
+  }
+}
+
+// ---------- v1.4 §4：user_version 3 → 4（只加 source 列；同样先备份） ----------
+
+async function ensureV4Migration(): Promise<void> {
+  if (!store) return
+  const version = store.getUserVersion()
+  if (version >= 4) return
+  if (version !== 3) {
+    log('unexpected user_version, skip v4 migration:', version)
+    return
+  }
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  const backupPath = join(app.getPath('userData'), `ti-xing-backup-v4-${stamp}.db`)
+  try {
+    await store.backup(backupPath)
+    log('v4 backup ok:', backupPath)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v4 migration aborted: backup failed', msg)
+    void dialog.showMessageBox({
+      type: 'error',
+      message: '题库升级未完成',
+      detail: `升级前备份失败，已中止迁移（题库与复习记录不受影响，下次启动会重试）。\n\n${msg}`,
+      buttons: ['好']
+    })
+    return
+  }
+  try {
+    store.migrateToV4()
+    log('migrated to user_version = 4')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v4 migration failed', msg)
+    void dialog.showMessageBox({
+      type: 'error',
+      message: '题库升级失败',
+      detail: `加列失败，数据库保持 user_version = 3。\n\n${msg}`,
       buttons: ['好']
     })
   }
@@ -736,8 +781,8 @@ async function doRestore(): Promise<void> {
 interface PendingItem extends ImportCommitItem {
   /** 图片相对路径的解析基准（源文件所在目录） */
   baseDir: string
-  /** 来源文件名，仅供预览显示 */
-  source: string
+  /** 来源文件名，仅供预览显示（与 ImportCommitItem.source 的"来源类型"是两回事） */
+  fileName: string
 }
 
 const pendingPreviews = new Map<string, { createdAt: number; items: PendingItem[] }>()
@@ -824,7 +869,7 @@ async function previewImport(kind: 'files' | 'dir', explicitPaths?: string[]): P
     }
     if (parsed.length === 0) failedFiles++
     const baseDir = dirname(file)
-    const source = basename(file)
+    const fileName = basename(file)
     for (const p of parsed) {
       const content = p.content.trim()
       if (!content) continue
@@ -837,7 +882,8 @@ async function previewImport(kind: 'files' | 'dir', explicitPaths?: string[]): P
         contentHash: contentHash(content),
         titleText: titleTextOf(content),
         baseDir,
-        source
+        fileName,
+        source: 'import'
       })
     }
   }
@@ -855,7 +901,7 @@ async function previewImport(kind: 'files' | 'dir', explicitPaths?: string[]): P
     difficulty: it.difficulty,
     images: countImageRefs(it.content) + countImageRefs(it.answer) + countImageRefs(it.analysis),
     duplicate: existing.has(it.contentHash),
-    source: it.source
+    source: it.fileName
   }))
   return { id, files: files.length, failedFiles, items: previewItems }
 }
@@ -891,12 +937,132 @@ function commitImport(previewId: string, indices: number[]): ImportCommitResult 
       tags: it.tags,
       difficulty: it.difficulty,
       contentHash: hash,
-      titleText: titleTextOf(c.text)
+      titleText: titleTextOf(c.text),
+      source: it.source
     })
   }
 
   const r = store.importItems(prepared, Date.now())
   return { ...r, imagesCopied, imagesSkipped }
+}
+
+// ---------- v1.4.0 AI 出题：Key 与生成（草案 §4/§5） ----------
+//
+// Key 的处理原则：明文只在内存里存活一次调用，落库一律 safeStorage 密文，
+// 并且**永不回传渲染层**（只给 sk-****abcd 这种掩码）。
+
+const LLM_KEY_SETTING = 'llm_key_enc'
+
+function maskKey(key: string): string {
+  if (!key) return ''
+  const tail = key.slice(-4)
+  const head = key.length > 12 ? key.slice(0, 3) : ''
+  return `${head}****${tail}`
+}
+
+function readLlmKey(): string {
+  if (!store) return ''
+  const saved = store.getSetting(LLM_KEY_SETTING)
+  if (!saved) return ''
+  try {
+    return safeStorage.decryptString(Buffer.from(saved, 'base64'))
+  } catch {
+    log('llm key 解密失败（可能换了机器/系统账户），已按未配置处理')
+    return ''
+  }
+}
+
+function llmKeyState(): LlmKeyState {
+  const key = readLlmKey()
+  return { hasKey: !!key, hint: maskKey(key), encryptAvailable: safeStorage.isEncryptionAvailable() }
+}
+
+function saveLlmKey(raw: string): LlmKeyState {
+  if (!store) throw new Error('数据库未就绪')
+  const key = String(raw ?? '').trim()
+  if (!key) {
+    store.setSetting(LLM_KEY_SETTING, '')
+    return llmKeyState()
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('系统加密不可用，已拒绝保存 Key（不做明文降级）')
+  }
+  store.setSetting(LLM_KEY_SETTING, safeStorage.encryptString(key).toString('base64'))
+  log('llm key 已更新（%s）', maskKey(key))
+  return llmKeyState()
+}
+
+/** 选一篇笔记 → 调模型 → 清洗 → 存进 pending 缓存，返回与导入完全同构的预览 */
+async function generatePreview(filePath: string): Promise<ImportPreview | null> {
+  if (!store) throw new Error('数据库未就绪')
+  const settings = store.getSettings()
+  const baseUrl = normalizeBaseUrl(settings.llmBaseUrl)
+  if (!baseUrl) throw new Error('还没有配置接口地址（设置 → AI 出题）')
+  const apiKey = readLlmKey()
+  if (!apiKey) throw new Error('还没有填 API Key（设置 → AI 出题）')
+
+  let raw: string
+  try {
+    raw = readFileSync(filePath, 'utf8')
+  } catch (e) {
+    throw new Error(`读不了这个文件：${(e as Error).message}`)
+  }
+  const fileName = basename(filePath)
+  const { data, body } = splitFrontmatter(raw)
+
+  const config: LlmConfig = {
+    baseUrl,
+    apiKey,
+    model: settings.llmModel || 'deepseek-chat',
+    count: settings.llmCount || LLM_COUNT_DEFAULT
+  }
+  log('llm generate:', fileName, 'body chars =', body.length)
+  const gen = await generateQuestions(config, fileName, body)
+  // 二次清洗：generateQuestions 已经洗过，这里兜住未来改动
+  const questions = normalizeQuestions({ questions: gen.questions }, config.count)
+
+  const noteTags = normalizeTags(data.tags ?? data.tag)
+  const fallback = fileName.replace(/\.[^.]+$/, '').slice(0, 12)
+  const tags = noteTags.length > 0 ? noteTags : fallback ? [fallback] : []
+
+  const baseDir = dirname(filePath)
+  const items: PendingItem[] = questions.map((q) => ({
+    content: q.content,
+    answer: q.answer,
+    analysis: q.analysis,
+    tags,
+    difficulty: 5, // 笔记难度推不出来，不猜（草案 §3.1）
+    contentHash: contentHash(q.content),
+    titleText: titleTextOf(q.content),
+    baseDir,
+    fileName,
+    source: 'ai'
+  }))
+
+  const existing = store.findExistingHashes(items.map((i) => i.contentHash))
+  const now = Date.now()
+  sweepPreviews(now)
+  const id = randomUUID()
+  pendingPreviews.set(id, { createdAt: now, items })
+
+  const { truncated, body: used } = truncateNote(body)
+  return {
+    id,
+    files: 1,
+    failedFiles: 0,
+    notice: truncated
+      ? `笔记较长（${body.length} 字），只用了前 ${used.length} 字出题`
+      : `已用「${fileName}」出题，勾选后入库（来源标记为 AI）`,
+    items: items.map((it, index) => ({
+      index,
+      title: it.titleText,
+      tags: it.tags,
+      difficulty: it.difficulty,
+      images: countImageRefs(it.content) + countImageRefs(it.answer) + countImageRefs(it.analysis),
+      duplicate: existing.has(it.contentHash),
+      source: it.fileName
+    }))
+  }
 }
 
 // ---------- IPC ----------
@@ -950,6 +1116,26 @@ function registerIpc(): void {
   ipcMain.handle('import:commit', (_e, previewId: string, indices: number[]) =>
     wrap(() => commitImport(String(previewId ?? ''), Array.isArray(indices) ? indices : []))
   )
+
+  // v1.4.0 AI 出题：Key 只进不出；generate 直接复用导入的预览管道
+  ipcMain.handle('llm:key-state', () => wrap(() => llmKeyState()))
+  ipcMain.handle('llm:set-key', (_e, key: string) => wrap(() => saveLlmKey(String(key ?? ''))))
+  ipcMain.handle('llm:generate', (_e, filePath?: string) =>
+    wrapAsync(async () => {
+      let target = filePath
+      if (!target) {
+        const opts = {
+          title: '选择要用 AI 出题的笔记',
+          properties: ['openFile'] as 'openFile'[],
+          filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }]
+        }
+        const picked = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts)
+        if (picked.canceled || picked.filePaths.length === 0) return null
+        target = picked.filePaths[0]
+      }
+      return generatePreview(String(target))
+    })
+  )
   ipcMain.handle('db:tags', () => wrap(() => store!.getTags()))
 
   ipcMain.handle('settings:get', () => wrap(() => store!.getSettings()))
@@ -972,6 +1158,10 @@ function registerIpc(): void {
       store!.setSetting('dnd_start', fmtHHMM(next.dndStart))
       store!.setSetting('dnd_end', fmtHHMM(next.dndEnd))
       store!.setSetting('prenudge_seconds', String(next.prenudgeSeconds))
+      // v1.4.0：AI 出题三项（key 不走这里，只走 llm:set-key）
+      store!.setSetting('llm_base_url', next.llmBaseUrl)
+      store!.setSetting('llm_model', next.llmModel)
+      store!.setSetting('llm_count', String(next.llmCount))
 
       if (next.intervalMin !== cur.intervalMin) setNextFire(Date.now()) // 旧截止时刻作废
       if (next.enabled !== cur.enabled) refreshTrayMenu()

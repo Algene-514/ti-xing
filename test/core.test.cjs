@@ -574,5 +574,86 @@ async function testAsync(name, fn) {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  // ===== v1.4：迁移 3→4（source 列）/ 来源标记 =====
+
+  test('v1.4 迁移：加 source 列，老题一律标 manual，可重复调用', () => {
+    const { store, dir } = fresh()
+    const now = Date.now()
+    store.create({ content: '迁移前的老题', answer: '', analysis: '' }, now)
+    store.migrateToV2()
+    store.migrateToV3()
+    store.migrateToV4()
+    assert.equal(store.getUserVersion(), 4)
+    assert.equal(store.isV4Ready(), true)
+
+    const row = store.inner().prepare('SELECT source FROM question WHERE content = ?').get('迁移前的老题')
+    assert.equal(row.source, 'manual', '老数据没有来源信息，一律视为手录')
+
+    store.migrateToV4() // 幂等：不抛错、不回退版本
+    assert.equal(store.getUserVersion(), 4)
+
+    store.close()
+    const reopened = new Store(join(dir, 't.db'))
+    assert.equal(reopened.getUserVersion(), 4, '重新打开不回退')
+    reopened.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.4 来源标记：手录 manual / 导入 import / AI ai 互不混淆', () => {
+    const { store, dir } = fresh()
+    store.migrateToV2()
+    store.migrateToV3()
+    store.migrateToV4()
+    const now = Date.now()
+
+    store.create({ content: '手录的题', answer: '', analysis: '' }, now)
+    store.importFiles([{ name: 'a.md', text: '# 题目\n导入的题\n# 答案\nA' }], now)
+    store.importItems(
+      [
+        {
+          content: 'AI 出的题',
+          answer: 'A',
+          analysis: '',
+          tags: [],
+          difficulty: 5,
+          contentHash: contentHash('AI 出的题'),
+          titleText: 'AI 出的题',
+          source: 'ai'
+        }
+      ],
+      now
+    )
+
+    const rows = store.inner().prepare('SELECT content, source FROM question ORDER BY id').all()
+    const map = new Map(rows.map((r) => [r.content, r.source]))
+    assert.equal(map.get('手录的题'), 'manual')
+    assert.equal(map.get('导入的题'), 'import')
+    assert.equal(map.get('AI 出的题'), 'ai')
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.4 设置：AI 出题三项可持久化，Key 不出现在 Settings 里', () => {
+    const { store, dir } = fresh()
+    store.migrateToV2()
+    store.migrateToV3()
+    store.migrateToV4()
+    store.setSetting('llm_base_url', 'http://127.0.0.1:11434/v1')
+    store.setSetting('llm_model', 'qwen2.5')
+    store.setSetting('llm_count', '3')
+    store.setSetting('llm_key_enc', 'BASE64CIPHER')
+
+    const s = store.getSettings()
+    assert.equal(s.llmBaseUrl, 'http://127.0.0.1:11434/v1')
+    assert.equal(s.llmModel, 'qwen2.5')
+    assert.equal(s.llmCount, 3)
+    assert.equal(Object.prototype.hasOwnProperty.call(s, 'llmKey'), false, 'Key 不该出现在 Settings 里')
+    assert.equal(store.getSetting('llm_key_enc'), 'BASE64CIPHER')
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
   console.log(`\n全部 ${passed} 条核心断言通过`)
 })()

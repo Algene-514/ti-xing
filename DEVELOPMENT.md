@@ -155,13 +155,16 @@ v1.3.0 起**推翻这条**，理由不是偏好而是功能冲突：
 ```
 src/shared/   srs.ts（DSR 公式与常量）、derive.ts（状态/R/逾期）、md.ts（旧入口薄封装）、
               parse.ts（v1.3 解析：frontmatter/分块/quiz 块）、plain.ts（纯文本口径：title/去重基准）、
-              hash.ts（content_hash，只准主进程 import）、types.ts、api.ts、settings.ts、dnd.ts
-src/main/     index.ts（托盘/计时/弹窗/IPC/备份恢复/单实例/导入预览）、db.ts（建库、迁移 1→2→3、CRUD、导入）、
-              scheduler.ts（分池取候选）、assets.ts（图片改写与落盘）
+              hash.ts（content_hash，只准主进程 import）、llmParse.ts（v1.4 模型输出清洗，纯函数）、
+              types.ts、api.ts、settings.ts、dnd.ts
+src/main/     index.ts（托盘/计时/弹窗/IPC/备份恢复/单实例/导入预览/AI 出题）、
+              db.ts（建库、迁移 1→2→3→4、CRUD、导入）、scheduler.ts（分池取候选）、
+              assets.ts（图片改写与落盘）、llm.ts（v1.4 唯一出网处，含 Key）
 src/preload/  contextBridge → window.tixing
-src/renderer/ MainApp.tsx（两栏主窗口 + 导入预览弹窗）、QuizApp.tsx（全屏弹窗）、styles.css
+src/renderer/ MainApp.tsx（两栏主窗口 + 导入预览 + AI 设置弹窗）、QuizApp.tsx（全屏弹窗）、styles.css
 scripts/      gen-icon.mjs、fetch-prebuild.mjs、install-electron.mjs、verify-dsr.mjs、test-core.mjs、bench-import.mjs
-test/         parse.test.ts（解析/口径/指纹）、assets.test.ts（图片改写）、srs.test.ts、dnd.test.ts、core.test.cjs（真实 SQLite）
+test/         parse.test.ts（解析/口径/指纹）、assets.test.ts（图片改写）、llm.test.ts（模型输出清洗 + mock 请求）、
+              srs.test.ts、dnd.test.ts、core.test.cjs（真实 SQLite）
 ```
 
 ## 导入语法（唯一契约）
@@ -196,9 +199,10 @@ difficulty: 3
 ```bash
 npm run test:parse  # 纯函数：Markdown 解析 / 纯文本口径 / 去重指纹（28 条）
 npm run test:assets # 图片改写：白名单、10MB 上限、改写前后指纹一致（9 条）
+npm run test:llm    # 模型输出清洗 + 请求层（本地 mock：超时 / 401 不重试 / 5xx 重试一次）（17 条）
 npm run test:srs    # 纯函数：公式、常量、Markdown 切分（16 条）
 npm run test:dnd    # 纯函数：免打扰跨午夜（9 条）
-npm run test:core   # 真实 SQLite：调度、状态、级联删除、导入去重、迁移 2→3（30 条）
+npm run test:core   # 真实 SQLite：调度、状态、级联删除、导入去重、迁移 2→3→4、来源标记（33 条）
 npm run bench:import # 200 文件导入预算（草案要求 3 秒内出预览）
 ```
 
@@ -465,3 +469,66 @@ node scripts/smoke-v12.mjs # 17 条：标签显示/折叠/筛选、搜索 AND/�
 - **`smoke-v12.mjs` 不清库不可重入**：第二次跑会全部撞 `DUPLICATE`，已加开头 `rmSync`。
 - **electron-vite 构建在受限沙箱下 `spawn EPERM`**：esbuild 要起子进程走管道，需要放宽文件沙箱后构建。
 - `gray-matter` 实际装到 **4.0.3**（草案写的 3.5），API 一致；类型走包内 `typings: gray-matter.d.ts`，无需额外 declare。
+
+## v1.4.0（AI 草稿出题）
+
+立项文档：`../设计/V1.4 立项草案（定稿）.md`。这是对接文档 §8「写死不讨论：AI 出题」的**正式破例**。
+
+### 破例依据（不是"想加就加"）
+
+2026-11-25 读了真实使用库：18 天只录 22 道题（1.2 道/天），弹窗频率被「没题可弹」卡在 2.5 次/天（§0 目标 3 次）。录题摩擦是 §2.3 已认定的真实生死线，AI 出题是同一条线的延伸。
+
+**因此定位是草稿生成器，不是自动灌库**：模型出的题必须过预览勾选。理由写在草案 §2 —— 间隔重复最坏的失败不是弹得烦，而是把错的知识有效率地重复 90 天，而这个失败**不会体现在 Esc 率上**。
+
+### 变更
+
+- `src/shared/llmParse.ts`（新增，纯函数）：`buildPrompt` / `extractJson`（剥 ```json 围栏 + 前后寒暄 + 取 `{…}`）/ `normalizeQuestions`（丢空题、补字段、截断）/ `truncateNote`（8000 字）/ `describeHttpError`。
+- `src/main/llm.ts`（新增，**唯一出网处**）：`completeChat`（OpenAI 兼容 `POST {base}/chat/completions`、60s 超时、网络/5xx 重试 1 次、4xx 不重试）、`generateQuestions`、`chatEndpoint`。
+- `src/main/db.ts`：`migrateToV4()`（只加 `source` 列，`DEFAULT 'manual'`）、`getSetting()`、`isV4Ready()`；`create` / `importItems` 写 `source`（manual / import / ai）。
+- `src/main/index.ts`：`ensureV4Migration()`、3 个 IPC（`llm:key-state` / `llm:set-key` / `llm:generate`）、`generatePreview()`（读笔记 → 调模型 → **复用 v1.3.0 的 pendingPreviews 与 importCommit**）。
+- `src/shared/parse.ts`：抽出 `splitFrontmatter()`（导入与 AI 出题共用同一处 frontmatter 判断）。
+- 渲染层：`AI 出题…` / `AI 设置` 两个按钮 + 配置弹窗（base_url / model / 题数 / Key）。
+
+### Key 的三条硬规则
+
+1. `safeStorage.encryptString` → base64 → `setting.llm_key_enc`。**不做明文降级**：`isEncryptionAvailable() === false` 时拒绝保存。
+2. Key 明文**永不回传渲染层**：`llm:key-state` 只给 `sk-****abcd` 掩码（smoke-v14 有一条断言专门检查回传里不含明文）。
+3. 日志里不打印 key（`smoke-v14` 还会直接读库确认 `llm_key_enc` 不是明文）。
+
+备份出去的 `.db` 是把密文一起带走的，换机器解不开 —— 这是优点，不是缺陷。
+
+### 复用而非新建（这一版最关键的架构决定）
+
+模型产物被映射成 `ImportCommitItem[]`，直接走 v1.3.0 已建好的 `import:preview` → `import:commit`：
+
+```
+笔记 → 模型 → 清洗 → ImportCommitItem[] ─┬→ pendingPreviews（复用）
+                                        └→ importCommit（去重/标签/事务/图片改写全是现成的）
+```
+
+所以**零新增表、零新增页面**，渲染层只是多一个按钮和一段 notice。以后任何"批量产题"的入口都该走这条管道，不要另开一套。
+
+### 失败与降级（全部不写库）
+
+未配置 / 网络不通 / 超时 / 401 / 429 / 返回非 JSON / 无有效题目 → 都只 toast，调用发生在 `importCommit` 之前。`smoke-v14` 有一条专门验证：服务返回 500 后题库计数不变。
+
+### 测试
+
+- `test/llm.test.ts` 17 条：围栏/寒暄/坏 JSON/空题/超量、Prompt 内容、截断、状态码文案、**本地 http mock** 覆盖成功/401/5xx 重试/连不上/超时/端到端
+- `test/core.test.cjs` +3 条：迁移 3→4（老题标 manual）、三种来源互不混淆、AI 设置持久化且 **Key 不在 Settings 里**
+- `scripts/smoke-v14.mjs` 25 条：真实 Electron + 本地 mock 模型服务，从"未配置报错"到"生成→勾选→入库→查库确认密文"
+
+### 验收
+
+- [x] 测试全绿（112 条）+ smoke-v14 25 条 + 打包版核验 12 条（含打包版 `safeStorage` 可用）
+- [ ] 真机：用真实 DeepSeek / 通义接口跑一篇，看出题质量与耗时
+- [ ] 真机：用本地 Ollama 跑通（全程离线）
+- [ ] 真机：故意填错 Key / 断网 → 报错且题库计数不变
+- [ ] 真机：安装版英文路径启动，AI 设置弹窗渲染正常
+
+### 本轮踩的坑
+
+- **`ImportCommitItem.source` 与预览里的"文件名"撞名**：前者是 `manual|import|ai`，后者是给人看的文件名。`PendingItem` 里把后者改名 `fileName` 才理清。
+- **测试不能打真实 API**：`llm.test.ts` 与 `smoke-v14` 都起本地 http 服务当 mock —— 否则测试依赖用户有没有 Key、还会烧钱。
+- **`verify-v13.mjs` 写死了 `dist-v130`**：每版目录名都变，改成扫描 `dist-v*` 取最新。
+- **打包版 safeStorage 必须单独验**：开发模式能用不代表 asar 里能用（DPAPI 走主进程，理论上一致，但 `smoke-v14` 验的是开发版，`verify-v13` 补了打包版那一条）。

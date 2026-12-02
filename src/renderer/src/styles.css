@@ -576,6 +576,49 @@ button.dnd-btn.on {
   color: var(--warn, #f0b429);
 }
 
+/* ---------- v1.4.0 AI 出题设置弹窗 ---------- */
+
+.llm-modal {
+  width: min(560px, 92vw);
+}
+
+.llm-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+
+.llm-row > span {
+  width: 72px;
+  flex: none;
+  color: var(--muted);
+}
+
+.llm-row input {
+  flex: 1;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.llm-row input:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.llm-row input.num {
+  max-width: 96px;
+}
+
+.modal-stat.warn {
+  color: var(--warn, #f0b429);
+}
+
 /* ---------- 复习弹窗 ---------- */
 
 .quiz {

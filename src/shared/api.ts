@@ -5,6 +5,7 @@ import type {
   ImportPreview,
   ImportResult,
   LaunchResult,
+  LlmKeyState,
   QuestionInput,
   QuestionView,
   QuizItem,
@@ -38,6 +39,12 @@ export interface TixingApi {
   importPreview(kind: 'files' | 'dir', paths?: string[]): Promise<Res<ImportPreview | null>>
   /** v1.3.0：按预览下标提交（只传 index，题干全文留在主进程） */
   importCommit(previewId: string, indices: number[]): Promise<Res<ImportCommitResult>>
+  /** v1.4.0：Key 状态（明文永不出主进程，只给掩码） */
+  llmKeyState(): Promise<Res<LlmKeyState>>
+  /** v1.4.0：写入/清空 API Key（空串 = 清空） */
+  llmSetKey(key: string): Promise<Res<LlmKeyState>>
+  /** v1.4.0：选一篇笔记 → 调模型出题 → 返回与导入同构的预览（取消返回 null） */
+  llmGenerate(filePath?: string): Promise<Res<ImportPreview | null>>
   /** v1.2 标签列表（只含有关联题目的标签） */
   tags(): Promise<Res<TagInfo[]>>
   getSettings(): Promise<Res<Settings>>

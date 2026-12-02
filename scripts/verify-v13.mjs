@@ -7,7 +7,7 @@
 // 或者直接 node scripts/verify-v13.mjs            ← 自己起绿色版、跑完自己关（推荐）
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -15,14 +15,27 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const work = join(root, 'tmp', 'verify-v13')
 const notes = join(work, 'notes')
 
+/** 找最新一个 dist-v* 里的绿色版（目录名每版都变，别写死） */
+function findPackagedExe() {
+  const exeName = process.platform === 'win32' ? 'tixing.exe' : 'tixing'
+  const found = readdirSync(root)
+    .filter((n) => /^dist-v\d+$/.test(n))
+    .map((n) => join(root, n, 'win-unpacked', exeName))
+    .filter((p) => existsSync(p))
+  if (found.length === 0) return null
+  found.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
+  return found[0]
+}
+
 let ownChild = null
 let port = process.argv[2]
 if (!port) {
-  const exe = join(root, 'dist-v130', 'win-unpacked', 'tixing.exe')
-  if (!existsSync(exe)) {
-    console.error(`找不到打包产物：${exe}\n先跑 npm run build 与 electron-builder`)
+  const exe = findPackagedExe()
+  if (!exe) {
+    console.error('找不到打包产物（dist-v*/win-unpacked/tixing.exe）\n先跑 npm run build 与 electron-builder')
     process.exit(1)
   }
+  console.log(`核验产物：${exe}`)
   rmSync(work, { recursive: true, force: true })
   mkdirSync(notes, { recursive: true })
   writeFileSync(join(notes, 'a.md'), '---\ntags: [核验]\ndifficulty: 4\n---\n# 题目\n打包版核验题\n# 答案\nOK')
@@ -123,13 +136,24 @@ try {
       controls: document.querySelectorAll('.ctl').length,
       hasPreview: typeof window.tixing.importPreview === 'function',
       hasCommit: typeof window.tixing.importCommit === 'function',
+      hasLlm: typeof window.tixing.llmGenerate === 'function' && typeof window.tixing.llmKeyState === 'function',
       importBtns: [...document.querySelectorAll('.list-actions button')].map(b => b.textContent.trim())
     })`)
   )
   check(info.title === '题醒', `窗口标题正常（${info.title}）`)
   check(info.controls === 4, `顶栏 4 个控件（${info.controls}）`)
   check(info.hasPreview && info.hasCommit, '打包产物带 v1.3 导入 API（importPreview/importCommit）')
+  check(info.hasLlm, '打包产物带 v1.4 AI API（llmGenerate/llmKeyState）')
   check(info.importBtns.some((t) => t.includes('导入 .md 文件')), '导入入口在')
+  check(
+    info.importBtns.some((t) => t.includes('AI 出题')) && info.importBtns.some((t) => t.includes('AI 设置')),
+    'AI 出题入口与设置入口在'
+  )
+  if (info.hasLlm) {
+    const ks = JSON.parse(await evalInPage(`window.tixing.llmKeyState().then(r => JSON.stringify(r))`))
+    check(ks.ok === true, '打包版能读 Key 状态')
+    check(ks.data?.encryptAvailable === true, '打包版 safeStorage 可用（能加密存 Key）')
+  }
 
   if (ownChild) {
     // 真正跑一遍导入：证明 gray-matter 被正确打进 asar、better-sqlite3 能读写

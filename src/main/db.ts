@@ -28,7 +28,11 @@ const DEFAULT_SETTINGS: Settings = {
   dndEnabled: false,
   dndStart: '22:00',
   dndEnd: '08:00',
-  prenudgeSeconds: 3
+  prenudgeSeconds: 3,
+  // v1.4.0：默认留空 —— 未配置时入口提示去设置，不发任何请求
+  llmBaseUrl: '',
+  llmModel: 'deepseek-chat',
+  llmCount: 5
 }
 
 /** 同一 content 已存在（唯一索引冲突） */
@@ -51,6 +55,8 @@ export class Store {
   private v2Ready: boolean
   /** user_version >= 3：title_text / content_hash 可用。迁移中止时降级为 v1 的去重方式 */
   private v3Ready: boolean
+  /** user_version >= 4：source 列可用（v1.4.0，标 manual/import/ai） */
+  private v4Ready: boolean
 
   constructor(path: string) {
     this.path = path
@@ -61,6 +67,7 @@ export class Store {
     this.migrate()
     this.v2Ready = this.getUserVersion() >= 2
     this.v3Ready = this.getUserVersion() >= 3
+    this.v4Ready = this.getUserVersion() >= 4
   }
 
   inner(): Database.Database {
@@ -188,6 +195,27 @@ export class Store {
     return { uniqueIndex }
   }
 
+  /**
+   * v3 → v4（v1.4.0）：只加一列 `source`，标题目来源 manual / import / ai。
+   * 老数据一律视为 manual（它们确实是手录或早期导入的，且无法追溯区分）。
+   * 只为了"将来能批量清掉 AI 出的废题"，不参与任何查询逻辑。
+   */
+  migrateToV4(): void {
+    const tx = this.db.transaction(() => {
+      if (!this.hasColumn('question', 'source')) {
+        this.db.exec("ALTER TABLE question ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+      }
+      this.db.pragma('user_version = 4')
+    })
+    tx()
+    this.v4Ready = true
+  }
+
+  /** v4 是否可用 */
+  isV4Ready(): boolean {
+    return this.v4Ready
+  }
+
   // ---------- 设置 ----------
 
   getSettings(): Settings {
@@ -206,7 +234,10 @@ export class Store {
       dndEnabled: flag('dnd_enabled', DEFAULT_SETTINGS.dndEnabled),
       dndStart: m.get('dnd_start') ?? DEFAULT_SETTINGS.dndStart,
       dndEnd: m.get('dnd_end') ?? DEFAULT_SETTINGS.dndEnd,
-      prenudgeSeconds: Number(m.get('prenudge_seconds') ?? DEFAULT_SETTINGS.prenudgeSeconds)
+      prenudgeSeconds: Number(m.get('prenudge_seconds') ?? DEFAULT_SETTINGS.prenudgeSeconds),
+      llmBaseUrl: m.get('llm_base_url') ?? DEFAULT_SETTINGS.llmBaseUrl,
+      llmModel: m.get('llm_model') ?? DEFAULT_SETTINGS.llmModel,
+      llmCount: Number(m.get('llm_count') ?? DEFAULT_SETTINGS.llmCount)
     }
   }
 
@@ -232,6 +263,12 @@ export class Store {
     this.db
       .prepare('INSERT INTO setting (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
       .run(k, v)
+  }
+
+  /** 读一个设置项（不存在返回 null）。v1.4.0 用它取加密后的 API Key */
+  getSetting(k: string): string | null {
+    const row = this.db.prepare('SELECT v FROM setting WHERE k = ?').get(k) as { v: string } | undefined
+    return row ? row.v : null
   }
 
   // ---------- 题目 CRUD ----------
@@ -363,16 +400,24 @@ export class Store {
     const content = input.content.trim()
     if (!content) throw new Error('题目不能为空')
     const d = normalizeDifficulty(input.difficulty)
-    const extraCols = this.v3Ready ? ', title_text, content_hash' : ''
-    const extraVals = this.v3Ready ? ', ?, ?' : ''
+    const extraCols: string[] = []
+    const extraArgs: (string | number)[] = []
+    if (this.v3Ready) {
+      extraCols.push('title_text', 'content_hash')
+      extraArgs.push(titleTextOf(content), contentHash(content))
+    }
+    if (this.v4Ready) {
+      extraCols.push('source')
+      extraArgs.push('manual')
+    }
+    const colSql = extraCols.length ? ', ' + extraCols.join(', ') : ''
+    const valSql = extraArgs.length ? ', ' + extraArgs.map(() => '?').join(', ') : ''
     const tx = this.db.transaction(() => {
       const stmt = this.db.prepare(
-        `INSERT INTO question (content, answer, analysis, n, s, d, last_reviewed_at, next_due, created_at, updated_at${extraCols})
-         VALUES (?, ?, ?, 0, 1.0, ?, NULL, NULL, ?, ?${extraVals})`
+        `INSERT INTO question (content, answer, analysis, n, s, d, last_reviewed_at, next_due, created_at, updated_at${colSql})
+         VALUES (?, ?, ?, 0, 1.0, ?, NULL, NULL, ?, ?${valSql})`
       )
-      const args: (string | number)[] = [content, input.answer.trim(), input.analysis.trim(), d, now, now]
-      if (this.v3Ready) args.push(titleTextOf(content), contentHash(content))
-      const info = stmt.run(...args)
+      const info = stmt.run(content, input.answer.trim(), input.analysis.trim(), d, now, now, ...extraArgs)
       const id = Number(info.lastInsertRowid)
       this.setQuestionTags(id, input.tags)
       return id
@@ -506,11 +551,13 @@ export class Store {
     let skipped = 0
     let failed = 0
 
-    const extraCols = this.v3Ready ? ', title_text, content_hash' : ''
-    const extraVals = this.v3Ready ? ', ?, ?' : ''
+    const baseCols = this.v3Ready ? ', title_text, content_hash' : ''
+    const baseVals = this.v3Ready ? ', ?, ?' : ''
+    const srcCol = this.v4Ready ? ', source' : ''
+    const srcVal = this.v4Ready ? ', ?' : ''
     const ins = this.db.prepare(
-      `INSERT OR IGNORE INTO question (content, answer, analysis, n, s, d, last_reviewed_at, next_due, created_at, updated_at${extraCols})
-       VALUES (?, ?, ?, 0, 1.0, ?, NULL, NULL, ?, ?${extraVals})`
+      `INSERT OR IGNORE INTO question (content, answer, analysis, n, s, d, last_reviewed_at, next_due, created_at, updated_at${baseCols}${srcCol})
+       VALUES (?, ?, ?, 0, 1.0, ?, NULL, NULL, ?, ?${baseVals}${srcVal})`
     )
     const exists = this.v3Ready ? this.db.prepare('SELECT 1 FROM question WHERE content_hash = ?') : null
 
@@ -534,6 +581,7 @@ export class Store {
           now
         ]
         if (this.v3Ready) args.push(it.titleText || titleTextOf(content), it.contentHash || contentHash(content))
+        if (this.v4Ready) args.push(it.source ?? 'import')
         const info = ins.run(...args)
         if (info.changes > 0) {
           this.setQuestionTags(Number(info.lastInsertRowid), it.tags)

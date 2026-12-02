@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   FilterKey,
   ImportPreview,
+  LlmKeyState,
   QuestionInput,
   QuestionView,
   Settings,
@@ -68,6 +69,14 @@ export default function MainApp(): JSX.Element {
   const [preview, setPreview] = useState<ImportPreview | null>(null)
   /** 预览里勾中的下标；重复项不进集合 */
   const [picked, setPicked] = useState<Set<number>>(new Set())
+
+  /** v1.4.0 AI 出题：配置弹窗（key 只进不出，界面永远拿不到明文） */
+  const [llmOpen, setLlmOpen] = useState(false)
+  const [llmBase, setLlmBase] = useState('')
+  const [llmModel, setLlmModel] = useState('')
+  const [llmCount, setLlmCount] = useState('5')
+  const [llmKey, setLlmKey] = useState('')
+  const [llmKeyInfo, setLlmKeyInfo] = useState<LlmKeyState | null>(null)
 
   const searchRef = useRef<HTMLInputElement>(null)
 
@@ -314,9 +323,88 @@ export default function MainApp(): JSX.Element {
     }
   }
 
+  // ---------- v1.4.0 AI 出题 ----------
+
+  async function openLlmSettings(): Promise<void> {
+    const st = await window.tixing.llmKeyState()
+    if (st.ok) setLlmKeyInfo(st.data)
+    setLlmBase(settings?.llmBaseUrl ?? '')
+    setLlmModel(settings?.llmModel ?? '')
+    setLlmCount(String(settings?.llmCount ?? 5))
+    setLlmKey('')
+    setLlmOpen(true)
+  }
+
+  async function clearLlmKey(): Promise<void> {
+    const r = await window.tixing.llmSetKey('')
+    if (r.ok) {
+      setLlmKeyInfo(r.data)
+      setToast('已清除 API Key')
+    } else {
+      setToast(r.error)
+    }
+  }
+
+  async function saveLlmSettings(): Promise<void> {
+    const n = Number(llmCount)
+    if (!Number.isInteger(n) || n < 1 || n > 10) {
+      setToast('每次题数需在 1–10 之间')
+      return
+    }
+    setBusy(true)
+    try {
+      const r = await window.tixing.setSettings({ llmBaseUrl: llmBase, llmModel, llmCount: n })
+      if (!r.ok) {
+        setToast(`保存失败：${r.error}`)
+        return
+      }
+      setSettings(r.data)
+      if (llmKey.trim()) {
+        const k = await window.tixing.llmSetKey(llmKey)
+        if (!k.ok) {
+          setToast(`保存 Key 失败：${k.error}`)
+          return
+        }
+        setLlmKeyInfo(k.data)
+        setLlmKey('')
+      }
+      setToast('AI 出题设置已保存')
+      setLlmOpen(false)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** 选一篇笔记 → 模型出题 → 复用导入预览勾选（草稿，不自动入库） */
+  async function runAiGenerate(): Promise<void> {
+    if (!settings?.llmBaseUrl) {
+      setToast('还没有配置接口地址与 Key')
+      await openLlmSettings()
+      return
+    }
+    setBusy(true)
+    setToast('正在生成题目，可能需要 30–60 秒…')
+    try {
+      const r = await window.tixing.llmGenerate()
+      if (!r.ok) {
+        setToast(`AI 出题失败：${r.error}`)
+        return
+      }
+      if (!r.data) return // 用户取消选文件
+      const p = r.data
+      if (p.items.length === 0) {
+        setToast('模型没有产出可用的题目，可以再试一次')
+        return
+      }
+      setPreview(p)
+      setPicked(new Set(p.items.filter((i) => !i.duplicate).map((i) => i.index)))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const emptyHint =
     snap?.total === 0 ? '题库还是空的，点「+ 新建题目」录一道' : query ? '没有匹配的题目' : '这个筛选下没有题目'
-
   return (
     <div className="app">
       <header className="topbar">
@@ -517,6 +605,17 @@ export default function MainApp(): JSX.Element {
             <button className="ghost" onClick={() => void openPreview('dir')} disabled={busy}>
               导入文件夹
             </button>
+            <button
+              className="ghost"
+              onClick={() => void runAiGenerate()}
+              disabled={busy}
+              title="用 AI 从一篇笔记生成题目草稿（勾选后才入库）"
+            >
+              AI 出题…
+            </button>
+            <button className="ghost" onClick={() => void openLlmSettings()} disabled={busy} title="配置接口地址与 API Key">
+              AI 设置
+            </button>
           </div>
         </aside>
 
@@ -627,6 +726,7 @@ export default function MainApp(): JSX.Element {
                 ` · 重复 ${preview.items.filter((i) => i.duplicate).length} 道（灰显不可勾）`}
               {preview.failedFiles > 0 && ` · ${preview.failedFiles} 个文件无题目或读取失败`}
             </p>
+            {preview.notice && <p className="modal-stat">{preview.notice}</p>}
             <div className="modal-list">
               {preview.items.map((it) => (
                 <label key={it.index} className={'prev-row' + (it.duplicate ? ' dup' : '')} title={it.source}>
@@ -654,6 +754,61 @@ export default function MainApp(): JSX.Element {
                 导入 {picked.size} 道
               </button>
               <button className="ghost" onClick={() => setPreview(null)}>
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {llmOpen && (
+        <div className="modal-mask" onClick={() => setLlmOpen(false)}>
+          <div className="modal llm-modal" onClick={(e) => e.stopPropagation()}>
+            <h3>AI 出题设置</h3>
+            <p className="modal-stat">
+              接口需兼容 OpenAI（`POST /chat/completions`）。本地 Ollama 可填 `http://127.0.0.1:11434/v1`，全程离线。
+            </p>
+            <label className="llm-row">
+              <span>接口地址</span>
+              <input value={llmBase} onChange={(e) => setLlmBase(e.target.value)} placeholder="https://api.deepseek.com/v1" />
+            </label>
+            <label className="llm-row">
+              <span>模型</span>
+              <input value={llmModel} onChange={(e) => setLlmModel(e.target.value)} placeholder="deepseek-chat" />
+            </label>
+            <label className="llm-row">
+              <span>每次题数</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={llmCount}
+                onChange={(e) => setLlmCount(e.target.value)}
+                className="num"
+              />
+            </label>
+            <label className="llm-row">
+              <span>API Key</span>
+              <input
+                type="password"
+                value={llmKey}
+                onChange={(e) => setLlmKey(e.target.value)}
+                placeholder={llmKeyInfo?.hasKey ? `已保存 ${llmKeyInfo.hint}（留空不修改）` : 'sk-...'}
+              />
+            </label>
+            {llmKeyInfo && !llmKeyInfo.encryptAvailable && (
+              <p className="modal-stat warn">系统加密不可用，无法保存 Key（不做明文降级）。</p>
+            )}
+            <div className="actions">
+              <button className="primary" disabled={busy} onClick={() => void saveLlmSettings()}>
+                保存
+              </button>
+              {llmKeyInfo?.hasKey && (
+                <button className="ghost danger" disabled={busy} onClick={() => void clearLlmKey()}>
+                  清除 Key
+                </button>
+              )}
+              <button className="ghost" onClick={() => setLlmOpen(false)}>
                 取消
               </button>
             </div>
