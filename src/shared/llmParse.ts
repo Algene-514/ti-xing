@@ -112,8 +112,13 @@ export function describeHttpError(status: number, body: string): string {
 
 /** 学生这一问的长度上限（再长就是让模型做题了，不是答疑） */
 export const ASK_QUESTION_LIMIT = 200
-/** 回答的长度上限：超过就截断，prompt 里也写死 300 字 */
-export const ASK_ANSWER_LIMIT = 300
+/** 回答的兜底截断上限（prompt 里要求 300 字，这里留一点余量给"读题"那一行） */
+export const ASK_ANSWER_LIMIT = 420
+/**
+ * 答疑专用的采样温度：比出题（0.4）高一点，让表达更活；
+ * 但不上 0.7+ —— 那开始编造定理和数字了。
+ */
+export const ASK_TEMPERATURE = 0.55
 
 export interface AskContext {
   content: string
@@ -129,8 +134,13 @@ export function truncateQuestion(question: string, limit = ASK_QUESTION_LIMIT): 
 }
 
 /**
- * 答疑 prompt。与 buildPrompt 一样要防"模型不守规矩"：
- * 不重讲整题、不出题、不反问、不确定就说不确定。
+ * 答疑 prompt。
+ *
+ * 2026-12-05 用户试用后提了两条：**先读题再答**、**通俗有趣但不失专业**。
+ * 所以这里拆成两步（读题 / 答疑），并把"通俗"和"专业"的边界写死 ——
+ * 模型对"有趣"的理解很容易滑向卖萌和段子，那不叫通俗，那叫废话。
+ *
+ * 仍然守住：不重讲整题、不出题、不反问、不确定就说不确定。
  */
 export function buildAskPrompt(ctx: AskContext, question: string): string {
   const q = truncateQuestion(question)
@@ -138,20 +148,26 @@ export function buildAskPrompt(ctx: AskContext, question: string): string {
   const answer = String(ctx.answer ?? '').trim() || '（无）'
   const analysis = String(ctx.analysis ?? '').trim() || '（无）'
   return [
-    '你在给一个正在复习的学生答疑。他已经看到了这道题的题目、答案和解析，但还有一处没想通。',
-    '请只针对他问的这一问作答。',
+    '你是一个很会讲题的学生助教。现在有个同学刚复习完这道题，答案和解析都看过了，但还有一处没想通。',
+    '下面有这道题的题目、答案、解析，以及他问的那一个问题。请按两步回答，不要跳步，也不要反过来问他。',
     '',
-    '硬性要求：',
-    '1. 不要重新讲解整道题，不要出题，不要反问他问题。',
-    '2. 3–5 行以内，不超过 300 字；能一句话说清就一句话。',
-    '3. 如果题目本身有错（答案与解析矛盾、答案不对），直接指出哪里错、正确的是什么。',
-    '4. 不确定就说不确定，不要编造。',
+    '【第一步 · 读题】一行，用你自己的话点出这道题的关键条件（或最容易看错的地方）。',
+    '这一行的作用是让同学确认你真的读懂了这道题，而不是在背通用套话。',
+    '',
+    '【第二步 · 答疑】只回答他问的这一问，满足下面四条：',
+    '1. 通俗：先讲人话。抽象的地方给一个生活化的类比或小例子，术语一出现就顺手解释半句。',
+    '   注意："通俗"指的是让人一下就懂，不是卖萌、不是讲段子、不是堆感叹号。',
+    '2. 专业：结论必须站得住。不能为了生动牺牲准确性；涉及条件、边界、特例时要说清楚。',
+    '   不确定的地方直接说"我不确定"，不要编定理、编数字。',
+    '3. 简短：整段 3–5 行、不超过 300 字。能一句话说清就一句话。',
+    '4. 不重讲整道题、不出题、不反问；如果题目本身有错（答案和解析矛盾、答案不对），',
+    '   直接指出错在哪、正确的是什么。',
     '',
     `题目：${String(ctx.content ?? '').trim()}`,
     `答案：${answer}`,
     `解析：${analysis}`,
     '',
-    `学生的问题：${q}`
+    `他问的是：${q}`
   ].join('\n')
 }
 

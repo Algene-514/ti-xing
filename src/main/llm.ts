@@ -9,6 +9,7 @@
 
 import {
   ASK_ANSWER_LIMIT,
+  ASK_TEMPERATURE,
   LLM_COUNT_DEFAULT,
   LLM_TEMPERATURE,
   LLM_TIMEOUT_MS,
@@ -45,6 +46,8 @@ interface RequestOptions {
   fetchImpl?: typeof fetch
   /** 测试时可关掉重试，避免用例变慢 */
   retry?: boolean
+  /** 采样温度覆盖（答疑比出题高一点，见 ASK_TEMPERATURE） */
+  temperature?: number
 }
 
 /** base_url → chat/completions 端点（允许用户填到 /v1 或直接填完整地址） */
@@ -81,7 +84,7 @@ async function requestOnce(cfg: LlmConfig, prompt: string, opts: RequestOptions)
         },
         body: JSON.stringify({
           model: cfg.model,
-          temperature: LLM_TEMPERATURE,
+          temperature: opts.temperature ?? LLM_TEMPERATURE,
           messages: [{ role: 'user', content: prompt }]
         }),
         signal: ctrl.signal
@@ -142,6 +145,7 @@ export async function generateQuestions(
 /**
  * v1.6 答疑：单问单答，上下文只有「题干 + 答案 + 解析 + 这一问」。
  * 与出题共用 completeChat（超时/重试/错误分级的规矩一模一样），不要另写请求层。
+ * 温度比出题高：答疑是"讲清楚"，出题是"别瞎编"。
  */
 export async function askQuestion(
   cfg: LlmConfig,
@@ -152,6 +156,6 @@ export async function askQuestion(
   const q = truncateQuestion(question)
   if (!q) throw new Error('问题不能为空')
   const prompt = buildAskPrompt(ctx, q)
-  const reply = await completeChat(cfg, prompt, opts)
+  const reply = await completeChat(cfg, prompt, { temperature: ASK_TEMPERATURE, ...opts })
   return { answer: normalizeAnswer(reply, ASK_ANSWER_LIMIT) }
 }

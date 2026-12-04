@@ -6,6 +6,7 @@ import { createServer, type Server } from 'node:http'
 import {
   ASK_ANSWER_LIMIT,
   ASK_QUESTION_LIMIT,
+  ASK_TEMPERATURE,
   LLM_BODY_LIMIT,
   LLM_COUNT_MAX,
   buildAskPrompt,
@@ -262,7 +263,7 @@ await test('generateQuestions：空笔记直接拒绝，不发请求', async () 
 
 // ---------- v1.6 答疑 ----------
 
-await test('buildAskPrompt：带题目三件套 + 这一问，且禁止重讲整题', () => {
+await test('buildAskPrompt：带题目三件套 + 这一问，且先读题再答疑', () => {
   const p = buildAskPrompt(
     { content: '洛必达适用条件', answer: '0/0 或 ∞/∞ 型', analysis: '否则不能分别求导' },
     '为什么不能直接求导？'
@@ -271,7 +272,10 @@ await test('buildAskPrompt：带题目三件套 + 这一问，且禁止重讲整
   assert.ok(p.includes('0/0 或 ∞/∞ 型'))
   assert.ok(p.includes('否则不能分别求导'))
   assert.ok(p.includes('为什么不能直接求导？'))
-  assert.ok(p.includes('不要重新讲解整道题'), '必须禁掉"重讲整题"')
+  assert.ok(p.includes('第一步 · 读题'), '要求先读题（用户 2026-12-05 提的第一条）')
+  assert.ok(p.includes('通俗') && p.includes('专业'), '要求通俗 + 专业并重')
+  assert.ok(p.includes('卖萌'), '把"有趣"的边界写死，否则模型会去讲段子')
+  assert.ok(p.includes('不重讲整道题'), '必须禁掉"重讲整题"')
   assert.ok(p.includes('300'), '字数上限要写进 prompt')
 })
 
@@ -301,11 +305,15 @@ await test('normalizeAnswer：超长截断；空回复抛错', () => {
   assert.throws(() => normalizeAnswer('   '), /没有给出回答/)
 })
 
-await test('askQuestion：端到端，只发一次请求（不带历史）', async () => {
-  const { server, state, port } = await startMock(() => ({
-    status: 200,
-    json: { choices: [{ message: { content: '好的，你的问题可以这样理解：\n因为 0/0 时两个函数都趋近 0。' } }] }
-  }))
+await test('askQuestion：端到端，只发一次请求（不带历史），温度比出题高', async () => {
+  let body: any = null
+  const { server, state, port } = await startMock((_s, b) => {
+    body = b
+    return {
+      status: 200,
+      json: { choices: [{ message: { content: '好的，你的问题可以这样理解：\n因为 0/0 时两个函数都趋近 0。' } }] }
+    }
+  })
   try {
     const r = await askQuestion(
       { ...cfg, baseUrl: `http://127.0.0.1:${port}/v1` },
@@ -314,6 +322,8 @@ await test('askQuestion：端到端，只发一次请求（不带历史）', asy
     )
     assert.equal(r.answer, '因为 0/0 时两个函数都趋近 0。')
     assert.equal(state.hits, 1, '答疑只发一次请求')
+    assert.equal(body?.temperature, ASK_TEMPERATURE, '答疑用 ASK_TEMPERATURE（0.55），不是出题的 0.4')
+    assert.ok(String(body?.messages?.[0]?.content ?? '').includes('第一步 · 读题'), '发出去的 prompt 要求先读题')
   } finally {
     await close(server)
   }
