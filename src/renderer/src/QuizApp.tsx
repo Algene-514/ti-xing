@@ -14,6 +14,12 @@ export default function QuizApp(): JSX.Element {
   const [idx, setIdx] = useState(0)
   const [revealed, setRevealed] = useState(false)
   const [canSnooze, setCanSnooze] = useState(true)
+  // v1.6 答疑：单问单答，页面上把问过的累积成对话
+  const [askReady, setAskReady] = useState(false)
+  const [askOpen, setAskOpen] = useState(false)
+  const [askInput, setAskInput] = useState('')
+  const [asking, setAsking] = useState(false)
+  const [qa, setQa] = useState<{ q: string; a: string; err?: string }[]>([])
   const lock = useRef(false)
   const revealedRef = useRef(false)
   const idxRef = useRef(0)
@@ -32,7 +38,21 @@ export default function QuizApp(): JSX.Element {
     void window.tixing.snoozeState().then((r) => {
       if (r.ok) setCanSnooze(r.data.allowed) // 当日第 4 次起置灰
     })
+    // v1.6：没配接口地址或没 Key 时不显示答疑入口（否则点了才发现没配）
+    void Promise.all([window.tixing.llmKeyState(), window.tixing.getSettings()]).then(([k, s]) => {
+      const hasKey = k.ok && k.data.hasKey
+      const hasBase = s.ok && String(s.data.llmBaseUrl ?? '').trim().length > 0
+      setAskReady(hasKey && hasBase)
+    })
   }, [])
+
+  // 切题就清空答疑（问答不进库，只活在这一题的这一屏）
+  useEffect(() => {
+    setQa([])
+    setAskOpen(false)
+    setAskInput('')
+  }, [idx])
+
 
   useEffect(() => {
     window.focus()
@@ -72,10 +92,36 @@ export default function QuizApp(): JSX.Element {
     }
   }
 
+  /** v1.6 答疑：只把这一问发出去，历史只在本地累积显示，绝不回传给模型 */
+  async function sendAsk(): Promise<void> {
+    const q = askInput.trim()
+    const cur = itemsRef.current?.[idxRef.current]
+    if (!q || asking || !cur) return
+    setAsking(true)
+    setAskInput('')
+    try {
+      const r = await window.tixing.llmAsk(cur.id, q)
+      setQa((prev) => [...prev, r.ok ? { q, a: r.data.answer } : { q, a: '', err: r.error }])
+    } finally {
+      setAsking(false)
+    }
+  }
+
   useEffect(() => {
     function onKey(e: KeyboardEvent): void {
       // 中文输入法激活时 keydown 会被 composition 吞掉/标记，必须跳过
       if (e.isComposing) return
+      // v1.6：答疑框里只接 Esc（收起），其余键交给输入框。
+      // 不加这段的话，在输入框里打「1」会被当成「不会」并直接跳题。
+      const t = e.target as HTMLElement | null
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) {
+        if (e.code === 'Escape') {
+          e.preventDefault()
+          t.blur()
+          setAskOpen(false)
+        }
+        return
+      }
       const list = itemsRef.current
       const cur = list?.[idxRef.current]
       if (!cur) return
@@ -165,6 +211,55 @@ export default function QuizApp(): JSX.Element {
               </>
             )}
           </div>
+          {askReady && (
+            <div className="ask">
+              {!askOpen ? (
+                <button className="ask-open" onClick={() => setAskOpen(true)}>
+                  不懂，问一下
+                </button>
+              ) : (
+                <div className="ask-panel">
+                  <div className="ask-row">
+                    <input
+                      autoFocus
+                      className="ask-input"
+                      value={askInput}
+                      placeholder="就这道题问一句，Enter 发送（Esc 收起）"
+                      onChange={(e) => setAskInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          void sendAsk()
+                        }
+                      }}
+                    />
+                    <button
+                      className="ask-send"
+                      onClick={() => void sendAsk()}
+                      disabled={asking || !askInput.trim()}
+                    >
+                      {asking ? '思考中…' : '问'}
+                    </button>
+                  </div>
+                  {qa.length > 0 && (
+                    <div className="ask-list">
+                      {qa.map((item, i) => (
+                        <div className="ask-item" key={i}>
+                          <div className="ask-q">{item.q}</div>
+                          {item.err ? (
+                            <div className="ask-err">{item.err}</div>
+                          ) : (
+                            <div className="ask-a">{item.a}</div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="ask-hint">单问单答：每次只把这题和这一问发给模型，不带历史</div>
+                </div>
+              )}
+            </div>
+          )}
           <div className="q-actions">
             <button className="rate r1" onClick={() => void rate(1)}>
               不会 1

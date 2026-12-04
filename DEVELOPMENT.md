@@ -155,17 +155,17 @@ v1.3.0 起**推翻这条**，理由不是偏好而是功能冲突：
 ```
 src/shared/   srs.ts（DSR 公式与常量）、derive.ts（状态/R/逾期）、md.ts（旧入口薄封装）、
               parse.ts（v1.3 解析：frontmatter/分块/quiz 块）、plain.ts（纯文本口径：title/去重基准）、
-              hash.ts（content_hash，只准主进程 import）、llmParse.ts（v1.4 模型输出清洗，纯函数）、
+              hash.ts（content_hash，只准主进程 import）、llmParse.ts（v1.4 模型输出清洗 + v1.6 答疑 prompt，纯函数）、
               rich.ts（v1.5 文本/图片 token 切分，纯函数）、
               types.ts、api.ts、settings.ts、dnd.ts
-src/main/     index.ts（托盘/计时/弹窗/IPC/备份恢复/单实例/导入预览/AI 出题/asset 协议）、
+src/main/     index.ts（托盘/计时/弹窗/IPC/备份恢复/单实例/导入预览/AI 出题/答疑/asset 协议/便携模式）、
               db.ts（建库、迁移 1→2→3→4、CRUD、导入）、scheduler.ts（分池取候选）、
-              assets.ts（图片改写、落盘、白名单）、llm.ts（v1.4 唯一出网处，含 Key）
+              assets.ts（图片改写、落盘、白名单）、llm.ts（v1.4/v1.6 唯一出网处，含 Key）
 src/preload/  contextBridge → window.tixing
-src/renderer/ MainApp.tsx（两栏主窗口 + 导入预览 + AI 设置弹窗）、QuizApp.tsx（全屏弹窗）、
+src/renderer/ MainApp.tsx（两栏主窗口 + 导入预览 + AI 设置弹窗）、QuizApp.tsx（全屏弹窗 + v1.6 答疑）、
               RichText.tsx（v1.5 图片渲染）、styles.css
 scripts/      gen-icon.mjs、fetch-prebuild.mjs、install-electron.mjs、verify-dsr.mjs、test-core.mjs、
-              bench-import.mjs、smoke-v15.mjs（图片闭环，源码产物与打包版通用）
+              bench-import.mjs、smoke-v15.mjs（图片闭环）、smoke-v16.mjs（弹窗答疑）
 test/         parse.test.ts（解析/口径/指纹）、assets.test.ts（图片改写）、rich.test.ts（token 切分）、
               llm.test.ts（模型输出清洗 + mock 请求）、srs.test.ts、dnd.test.ts、core.test.cjs（真实 SQLite）
 ```
@@ -203,14 +203,14 @@ difficulty: 3
 npm run test:parse  # 纯函数：Markdown 解析 / 纯文本口径 / 去重指纹（28 条）
 npm run test:assets # 图片改写：白名单、10MB 上限、改写前后指纹一致（9 条）
 npm run test:rich   # 图片 token 切分：只认 asset://、外链当文本、大写归一、恶意 HTML（10 条）
-npm run test:llm    # 模型输出清洗 + 请求层（本地 mock：超时 / 401 不重试 / 5xx 重试一次）（17 条）
+npm run test:llm    # 模型输出清洗 + 请求层（本地 mock：超时 / 401 不重试 / 5xx 重试一次）+ 答疑 prompt 与回答清洗（24 条）
 npm run test:srs    # 纯函数：公式、常量、Markdown 切分（16 条）
 npm run test:dnd    # 纯函数：免打扰跨午夜（9 条）
 npm run test:core   # 真实 SQLite：调度、状态、级联删除、导入去重、迁移 2→3→4、来源标记（33 条）
 npm run bench:import # 200 文件导入预算（草案要求 3 秒内出预览）
 ```
 
-合计 **122 条**（`npm test` 串起来跑）。
+合计 **129 条**（`npm test` 串起来跑）。
 
 `test:core` 会先用 esbuild 把 `db.ts`/`scheduler.ts` 打成 CJS，再用 **Electron 的 Node**
 （`ELECTRON_RUN_AS_NODE=1`）跑，因为 better-sqlite3 编译的是 Electron ABI（130）。
@@ -590,4 +590,48 @@ v1.3.0 已经把图片复制进 `userData/assets/<sha1>.<ext>` 并把引用改�
 - **CSP 比协议更容易骗人**：见上。
 - **受限文件沙箱下 electron 根本起不来**：日志停在 `calling whenReady` 再无输出、CDP 连不上。与 `npm run build` 的 `spawn EPERM` 同一类限制 —— 结论：**Electron 冒烟必须在放宽文件权限后跑**。
 - **`test:rich` 忘了串进 `npm test`**：新测试文件创建了但没进链，`npm test` 一直是 112 条。每加一个测试文件，必须同时改 `test` 脚本。
+
+## v1.6.0（弹窗答疑 + 绿色版便携模式）
+
+立项依据：用户 2026-12-05 提出「弹答案解析时开个框，问接入的模型答疑」。形态在交接文档 §10 已定：**单问单答，不是聊天**。
+
+### 变更
+
+- `src/shared/llmParse.ts`：`ASK_QUESTION_LIMIT=200` / `ASK_ANSWER_LIMIT=300` / `AskContext` / `buildAskPrompt` / `truncateQuestion` / `normalizeAnswer`（全是纯函数）。
+- `src/main/llm.ts`：`askQuestion(cfg, ctx, question)` —— **复用 `completeChat`**，超时 60s、5xx 重试一次、4xx 不重试，与出题完全同一套规矩。
+- `src/main/index.ts`：`llm:ask` IPC + `askModel(quizId, question)`。**题干/答案/解析按 id 从库里取**，不让渲染层传上下文（防伪造、也省得上百 KB 的题面来回跨进程）。
+- `src/preload` + `src/shared/api.ts`：`llmAsk(quizId, question)`。
+- `src/renderer/src/QuizApp.tsx`：答案态「不懂，问一下」→ 输入框 → 累积展示；切题清空。入口按「有 Key 且有 base_url」显隐。
+- `src/renderer/src/styles.css`：`.ask-*` 一套。
+- **绿色版便携模式**：exe 同目录有 `portable.txt` 时，`userData` 落到 exe 旁边的 `userdata\`（数据跟着目录走，卸载=删目录）。
+
+### 为什么坚持单问单答
+
+多轮上下文一上，弹窗就从「答完就关」变成「再聊聊」——那是刷题 App 最不该有的性格，而且 token 成本不再固定（每次问都要重发全部历史）。所以**页面上累积成对话，发给模型的永远只有「题干+答案+解析+这一问」**。
+
+问答本身也不写库：切题即清空。想留底当笔记是另一件事，要新表。
+
+### 这一版唯一的真事故风险是键盘
+
+`QuizApp.tsx` 的全局 `keydown` 原来只查 `e.isComposing`，不查 `e.target`。加了输入框后，在框里打「1」会直接命中 `rate(1)` → 评分并跳题（等于替用户答了「不会」）。
+
+修法：`INPUT / TEXTAREA / isContentEditable` 时只放行 `Esc`（收起输入框），其余 `return`。`smoke-v16` 有一条专门守这个：往输入框里连发 `Digit1/2/3/Space`，断言题号与答案态都不变。
+
+### 测试
+
+- `test/llm.test.ts` 17 → **24 条**：prompt 必须含题目三件套与「不要重讲整题」、字数上限、空解析写「（无）」、问题截断、回答剥围栏/剥开场白/压空行/超长截断/空回复抛错、端到端**只发一次请求**、空问题不发请求。
+- `scripts/smoke-v16.mjs` **20 条**：未配置时无入口 → 配置后出现 → 点开输入 → 拿到回答（开场白已剥）→ **输入框里按 1/2/3/空格不跳题** → 服务 500 显示错误且不跳题、两条问答都还在。
+
+### 验收
+
+- [x] `tsc --noEmit` 干净、`npm test` **129 条**全绿（llm 24）
+- [x] `smoke-v16` 源码产物 20 条全绿
+- [x] `smoke-v11` 25 条回归（Esc/稍后/DND 没被键盘改动碰坏）
+- [ ] 真机：配真实 DeepSeek Key 问一句，看回答质量与耗时
+- [ ] 打包版跑一遍 smoke-v16
+
+### 本轮踩的坑
+
+- **CDP 窗口销毁后 promise 永久悬空**：`done()` 关窗时 socket 断开，只监听 `message` 的求值会一直 pending，`.finally` 不执行 → 全局 `ws` 停在死连接上，后面的求值全部卡住，脚本静默挂死（表现为"跑一半不动了"）。`evalInPage` 必须同时监听 `close` 并 reject。
+- **便携模式只在 `app.isPackaged` 时生效**：dev 有 `.userdata`，别让两套逻辑互相盖。
 

@@ -8,15 +8,20 @@
 // ⚠️ 只允许主进程 import：这里会用 API Key。
 
 import {
+  ASK_ANSWER_LIMIT,
   LLM_COUNT_DEFAULT,
   LLM_TEMPERATURE,
   LLM_TIMEOUT_MS,
+  buildAskPrompt,
   buildPrompt,
   describeHttpError,
   extractJson,
+  normalizeAnswer,
   normalizeQuestions,
-  truncateNote
+  truncateNote,
+  truncateQuestion
 } from '../shared/llmParse.ts'
+import type { AskContext } from '../shared/llmParse.ts'
 import type { LlmQuestion } from '../shared/types.ts'
 
 export interface LlmConfig {
@@ -132,4 +137,21 @@ export async function generateQuestions(
   const reply = await completeChat(cfg, prompt, opts)
   const questions = normalizeQuestions(extractJson(reply), count)
   return { questions, truncated, bodyChars: text.length }
+}
+
+/**
+ * v1.6 答疑：单问单答，上下文只有「题干 + 答案 + 解析 + 这一问」。
+ * 与出题共用 completeChat（超时/重试/错误分级的规矩一模一样），不要另写请求层。
+ */
+export async function askQuestion(
+  cfg: LlmConfig,
+  ctx: AskContext,
+  question: string,
+  opts: RequestOptions = {}
+): Promise<{ answer: string }> {
+  const q = truncateQuestion(question)
+  if (!q) throw new Error('问题不能为空')
+  const prompt = buildAskPrompt(ctx, q)
+  const reply = await completeChat(cfg, prompt, opts)
+  return { answer: normalizeAnswer(reply, ASK_ANSWER_LIMIT) }
 }

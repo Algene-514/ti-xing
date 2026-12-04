@@ -103,3 +103,75 @@ export function describeHttpError(status: number, body: string): string {
   if (status >= 500) return `模型服务暂时不可用（${status}）`
   return `请求失败（${status}）${brief ? '：' + brief : ''}`
 }
+
+// ---------- v1.6 答疑（弹窗答案态「不懂，问一下」）----------
+//
+// 铁律：**单问单答**。每次只把「题干 + 答案 + 解析 + 这一问」发给模型，
+// 不带任何历史对话 —— 一旦带历史，弹窗就会从"答完就关"退化成聊天窗，
+// token 成本也不再可控（见交接文档 §10 的范围红线）。
+
+/** 学生这一问的长度上限（再长就是让模型做题了，不是答疑） */
+export const ASK_QUESTION_LIMIT = 200
+/** 回答的长度上限：超过就截断，prompt 里也写死 300 字 */
+export const ASK_ANSWER_LIMIT = 300
+
+export interface AskContext {
+  content: string
+  answer: string
+  analysis: string
+}
+
+export function truncateQuestion(question: string, limit = ASK_QUESTION_LIMIT): string {
+  const q = String(question ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return q.length <= limit ? q : q.slice(0, limit) + '…'
+}
+
+/**
+ * 答疑 prompt。与 buildPrompt 一样要防"模型不守规矩"：
+ * 不重讲整题、不出题、不反问、不确定就说不确定。
+ */
+export function buildAskPrompt(ctx: AskContext, question: string): string {
+  const q = truncateQuestion(question)
+  if (!q) throw new Error('问题不能为空')
+  const answer = String(ctx.answer ?? '').trim() || '（无）'
+  const analysis = String(ctx.analysis ?? '').trim() || '（无）'
+  return [
+    '你在给一个正在复习的学生答疑。他已经看到了这道题的题目、答案和解析，但还有一处没想通。',
+    '请只针对他问的这一问作答。',
+    '',
+    '硬性要求：',
+    '1. 不要重新讲解整道题，不要出题，不要反问他问题。',
+    '2. 3–5 行以内，不超过 300 字；能一句话说清就一句话。',
+    '3. 如果题目本身有错（答案与解析矛盾、答案不对），直接指出哪里错、正确的是什么。',
+    '4. 不确定就说不确定，不要编造。',
+    '',
+    `题目：${String(ctx.content ?? '').trim()}`,
+    `答案：${answer}`,
+    `解析：${analysis}`,
+    '',
+    `学生的问题：${q}`
+  ].join('\n')
+}
+
+/**
+ * 模型回话 → 能直接贴到界面上的纯文本。
+ * 模型对答疑很爱加"好的，你的问题可以这样理解："这种开场，也爱套 ```围栏，都得剥掉。
+ */
+export function normalizeAnswer(reply: string, limit = ASK_ANSWER_LIMIT): string {
+  let text = String(reply ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim()
+  // 整段被围栏包住（或围栏占了绝大部分）时剥掉围栏本身
+  const fence = text.match(/^```[a-zA-Z]*\n?([\s\S]*?)\n?```$/m)
+  if (fence) text = fence[1].trim()
+  // 模型的开场白：只在它独占第一行（文本开头）时删，避免误伤正文
+  text = text.replace(/^(?:好的|当然|没问题)[，,、][^\n]*\n+/, '')
+  // 多余空行压成一个
+  text = text.replace(/\n{3,}/g, '\n\n').trim()
+  if (!text) throw new Error('模型没有给出回答，可以再问一次')
+  if (text.length > limit) text = text.slice(0, limit) + '…'
+  return text
+}
+

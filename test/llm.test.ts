@@ -4,15 +4,20 @@
 import assert from 'node:assert/strict'
 import { createServer, type Server } from 'node:http'
 import {
+  ASK_ANSWER_LIMIT,
+  ASK_QUESTION_LIMIT,
   LLM_BODY_LIMIT,
   LLM_COUNT_MAX,
+  buildAskPrompt,
   buildPrompt,
   describeHttpError,
   extractJson,
+  normalizeAnswer,
   normalizeQuestions,
-  truncateNote
+  truncateNote,
+  truncateQuestion
 } from '../src/shared/llmParse.ts'
-import { chatEndpoint, completeChat, generateQuestions } from '../src/main/llm.ts'
+import { askQuestion, chatEndpoint, completeChat, generateQuestions } from '../src/main/llm.ts'
 
 let passed = 0
 async function test(name: string, fn: () => void | Promise<void>): Promise<void> {
@@ -254,5 +259,78 @@ await test('generateQuestions：空笔记直接拒绝，不发请求', async () 
     await close(server)
   }
 })
+
+// ---------- v1.6 答疑 ----------
+
+await test('buildAskPrompt：带题目三件套 + 这一问，且禁止重讲整题', () => {
+  const p = buildAskPrompt(
+    { content: '洛必达适用条件', answer: '0/0 或 ∞/∞ 型', analysis: '否则不能分别求导' },
+    '为什么不能直接求导？'
+  )
+  assert.ok(p.includes('洛必达适用条件'))
+  assert.ok(p.includes('0/0 或 ∞/∞ 型'))
+  assert.ok(p.includes('否则不能分别求导'))
+  assert.ok(p.includes('为什么不能直接求导？'))
+  assert.ok(p.includes('不要重新讲解整道题'), '必须禁掉"重讲整题"')
+  assert.ok(p.includes('300'), '字数上限要写进 prompt')
+})
+
+await test('buildAskPrompt：空解析写（无）；空问题抛错', () => {
+  const p = buildAskPrompt({ content: 'C', answer: 'A', analysis: '' }, 'Q')
+  assert.ok(p.includes('解析：（无）'))
+  assert.throws(() => buildAskPrompt({ content: 'C', answer: 'A', analysis: '' }, '   '), /问题不能为空/)
+})
+
+await test('truncateQuestion：压缩空白并按上限截断', () => {
+  assert.equal(truncateQuestion('  a\n\n b  '), 'a b')
+  const t = truncateQuestion('x'.repeat(ASK_QUESTION_LIMIT + 100))
+  assert.equal(t.length, ASK_QUESTION_LIMIT + 1)
+  assert.ok(t.endsWith('…'))
+})
+
+await test('normalizeAnswer：剥围栏、去开场白、压空行', () => {
+  assert.equal(normalizeAnswer('```\n因为导数存在\n```'), '因为导数存在')
+  assert.equal(normalizeAnswer('好的，这样理解：\n因为导数存在'), '因为导数存在')
+  assert.equal(normalizeAnswer('第一行\n\n\n\n第二行'), '第一行\n\n第二行')
+})
+
+await test('normalizeAnswer：超长截断；空回复抛错', () => {
+  const out = normalizeAnswer('y'.repeat(ASK_ANSWER_LIMIT + 200))
+  assert.equal(out.length, ASK_ANSWER_LIMIT + 1)
+  assert.ok(out.endsWith('…'))
+  assert.throws(() => normalizeAnswer('   '), /没有给出回答/)
+})
+
+await test('askQuestion：端到端，只发一次请求（不带历史）', async () => {
+  const { server, state, port } = await startMock(() => ({
+    status: 200,
+    json: { choices: [{ message: { content: '好的，你的问题可以这样理解：\n因为 0/0 时两个函数都趋近 0。' } }] }
+  }))
+  try {
+    const r = await askQuestion(
+      { ...cfg, baseUrl: `http://127.0.0.1:${port}/v1` },
+      { content: 'C', answer: 'A', analysis: 'R' },
+      '为什么？'
+    )
+    assert.equal(r.answer, '因为 0/0 时两个函数都趋近 0。')
+    assert.equal(state.hits, 1, '答疑只发一次请求')
+  } finally {
+    await close(server)
+  }
+})
+
+await test('askQuestion：空问题不发请求', async () => {
+  const { server, state, port } = await startMock(() => ({ status: 200, json: {} }))
+  try {
+    await assert.rejects(
+      () => askQuestion({ ...cfg, baseUrl: `http://127.0.0.1:${port}/v1` }, { content: 'C', answer: 'A', analysis: '' }, '  '),
+      /问题不能为空/
+    )
+    assert.equal(state.hits, 0)
+  } finally {
+    await close(server)
+  }
+})
+
 
 console.log(`\n全部 ${passed} 条断言通过`)

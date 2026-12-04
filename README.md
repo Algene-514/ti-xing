@@ -38,6 +38,7 @@
 | 标签与搜索 | 标签（逗号输入、列表前 3 折叠 +N、单选筛选）；LIKE 搜索题干 / 答案 / 解析 / 标签名，多词 AND |
 | 导入 | `.md` / `.txt` 单文件或整个文件夹；frontmatter（标签/难度）；多题块切分；` ```quiz ` 围栏块；图片资产；导入预览与勾选；按题干纯文本去重 |
 | AI 出题 | 选一篇笔记 → 调你自己的 OpenAI 兼容接口（DeepSeek / 通义 / Kimi / **本地 Ollama**）出题 → **走导入预览勾选后才入库**，标签取自笔记 |
+| 弹窗答疑 | 答案态点「不懂，问一下」→ 就这道题问一句，模型答完显示在答案下方。**单问单答**，只发题干+答案+解析+这一问，不带历史 |
 | 图片 | 编辑器里**粘贴或拖入**图片 → 存进 `userData/assets/<sha1>.<ext>`，题干留下 `![](asset://…)`；详情页与复习弹窗直接显示。只读本机文件，**从不联网** |
 
 ### 主窗口快捷键
@@ -79,7 +80,7 @@ npm run dev
 
 ### 安装包
 
-从 [Releases](https://github.com/Algene-514/ti-xing/releases/latest) 下载 `tixing-setup-1.5.0.exe` 双击安装（建议安装在英文路径）。自行构建见下方「打包」。
+从 [Releases](https://github.com/Algene-514/ti-xing/releases/latest) 下载 `tixing-setup-1.6.0.exe` 双击安装（建议安装在英文路径）。自行构建见下方「打包」。
 
 ## 使用方式
 
@@ -195,11 +196,11 @@ scripts/      冒烟（25 条行为断言）、预编译包、图标、打包核
 npm run test:parse  # 28 条：Markdown 解析（frontmatter/分块/quiz 块）+ 纯文本口径 + 去重指纹
 npm run test:assets # 9 条：图片改写、10MB 上限、改写前后指纹一致
 npm run test:rich   # 10 条：图片 token 切分（只认 asset://、外链当文本、大写归一、恶意 HTML 当文本）
-npm run test:llm    # 17 条：模型输出清洗（围栏/寒暄/空题/超量）+ 请求层（mock 服务：超时/401/5xx 重试）
+npm run test:llm    # 24 条：模型输出清洗 + 请求层（mock 服务：超时/401/5xx 重试）+ 答疑 prompt 与回答清洗
 npm run test:srs    # 16 条：公式、常量、8 连对序列、间隔截断
 npm run test:dnd    # 9 条：免打扰（重点跨午夜）
 npm run test:core   # 33 条：真实 SQLite 集成（调度/评分/日志/导入去重/标签/迁移 2→3→4/来源标记/设置范围）
-npm test            # 以上全部（122 条）
+npm test            # 以上全部（129 条）
 npm run bench:import  # 200 文件导入预算（草案要求 3 秒内出预览）
 
 node scripts/smoke-v11.mjs  # 25 条界面行为断言（需开发版窗口 + CDP）
@@ -207,10 +208,11 @@ node scripts/smoke-v12.mjs  # 17 条：标签/搜索/快捷键/新建入口
 node scripts/smoke-v13.mjs  # 30 条：导入闭环（预览→提交→资产落盘→重复全跳过）
 node scripts/smoke-v14.mjs  # 25 条：AI 出题闭环（本地 mock 模型服务，不出网；含 Key 加密落库校验）
 node scripts/smoke-v15.mjs  # 21 条：图片闭环（四种格式显示 / 协议读图 naturalWidth / 粘贴插图 / 白名单）；带 exe 参数可测打包版
+node scripts/smoke-v16.mjs  # 20 条：弹窗答疑（入口按 Key 状态显隐 / 问答 / 输入框里按 1 不跳题 / 500 不写库）
 node scripts/verify-v13.mjs # 12 条：对打包产物核验（自动找最新 dist-v*，自己起绿色版）
 ```
 
-合计 122 条单元/集成断言 + 118 条界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 21）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
+合计 129 条单元/集成断言 + 138 条界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 21 + v16 20）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
 
 ## 用 AI 出题
 
@@ -246,7 +248,7 @@ $env:TMP = '<项目>/tmp/nsis-tmp'; $env:TEMP = $env:TMP
 $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 ```
 
-产物：`dist-v150/tixing-setup-1.5.0.exe`（NSIS，84.7 MB）与 `dist-v150/win-unpacked/`（绿色版，复制到英文路径可直接运行）。
+产物：`dist-v160/tixing-setup-1.6.0.exe`（NSIS）与 `dist-v160/win-unpacked/`（绿色版，复制到英文路径可直接运行；放 `portable.txt` 即便携模式）。
 
 ## 已知限制
 
@@ -254,6 +256,8 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 - 图片能显示了（v1.5.0），但**公式（KaTeX）与 Markdown 排版（粗体 / 列表 / 表格）仍是纯文本**——那是 v1.3.1。
 - 外链图片（`![](https://…)`）**故意不加载**，按纯文本原样显示（"不联网"这条线由 CSP 兜底）。
 - 图片只增不删：删题不会删 `userData/assets` 里的文件（同一张图被多题引用，按 sha1 共享）。
+- **弹窗答疑不落库**：问过的问答只在当前这一屏，切题就清空；也不带历史上下文（每次只发题干+答案+解析+这一问）。
+- 绿色版默认用 `%APPDATA%\ti-xing`；同目录放一个 `portable.txt` 就变成便携模式（数据落在 `userdata\`，跟着目录走）。
 - AI 出题**只做草稿**：模型出的题必须过预览勾选才入库；同一篇笔记重跑可能出近似但不相同的题（纯文本去重抓不到换说法）。
 - 应用 exe 暂用 Electron 默认图标（无代码签名证书，`signAndEditExecutable: false`）。
 - 界面暂无多语言。
@@ -270,6 +274,7 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 | **v1.3.0** | 🧪 待验收 | 录题包·导入：Obsidian frontmatter、` ```quiz ` 围栏块、图片资产（asset://）、导入预览与勾选、按纯文本去重、迁移 2→3 |
 | **v1.4.0** | 🧪 待验收 | AI 草稿出题：自带 API Key（`safeStorage` 加密存）、OpenAI 兼容接口、复用导入预览勾选、迁移 3→4（`source` 列） |
 | **v1.5.0** | 🧪 待验收 | 图片闭环：`asset://` 协议（标准+安全 scheme）、详情页与复习弹窗显示、编辑器粘贴/拖入插图、`userData/assets` 按 sha1 去重 |
+| **v1.6.0** | 🧪 待验收 | 弹窗答疑：答案态「不懂，问一下」，复用 AI 请求链路，**单问单答不带历史**；修复「输入框里打 1 会评分跳题」；绿色版支持 `portable.txt` 便携模式 |
 | v1.3.1 | 🧭 顺延 | KaTeX 公式 + 基础 Markdown 渲染 |
 
 **明确不做**（防止功能膨胀，写下来就不加了）：统计图表 / 遗忘曲线、云同步与多设备、富文本编辑器、主题皮肤、连续天数与成就系统——这是刷题 App 的性格，不是题醒的。

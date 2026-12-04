@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { DuplicateQuestionError, Store } from './db'
 import { pickCandidates } from './scheduler'
 import { countImageRefs, isAssetName, mimeOf, rewriteImages, saveImageBuffer } from './assets'
-import { generateQuestions, type LlmConfig } from './llm'
+import { askQuestion, generateQuestions, type LlmConfig } from './llm'
 import { toView } from '../shared/derive'
 import { dndResumeAt, fmtHHMM, inDnd, parseHHMM } from '../shared/dnd'
 import { normalizeBaseUrl, normalizeSettings } from '../shared/settings'
@@ -66,9 +66,15 @@ protocol.registerSchemesAsPrivileged([
 // userData 位置：默认 %APPDATA%\ti-xing 在本机的隔离环境里不可用（whenReady 会卡死、进程退出），
 // 且把调试缓存写进系统目录也不干净。dev 模式统一放到项目内 .userdata，打包后仍用系统默认。
 // 可用 TIXING_USER_DATA 显式覆盖（CI / 隔离环境）。
+//
+// v1.6 便携模式（绿色版）：exe 同目录放一个 portable.txt，userData 就落到 exe 旁边的 userdata\，
+// 数据跟着目录走 —— 卸载 = 删目录，也不会和安装版抢 %APPDATA%\ti-xing。
 const userDataOverride = process.env.TIXING_USER_DATA
+const portableDir = dirname(process.execPath)
 if (userDataOverride) {
   app.setPath('userData', userDataOverride)
+} else if (app.isPackaged && existsSync(join(portableDir, 'portable.txt'))) {
+  app.setPath('userData', join(portableDir, 'userdata'))
 } else if (!app.isPackaged) {
   app.setPath('userData', join(app.getAppPath(), '.userdata'))
 }
@@ -1030,6 +1036,21 @@ function saveLlmKey(raw: string): LlmKeyState {
   return llmKeyState()
 }
 
+/** v1.6 答疑：题干/答案/解析按 id 从库里取（不信渲染层传来的上下文），单问单答 */
+async function askModel(quizId: number, question: string): Promise<{ answer: string }> {
+  if (!store) throw new Error('数据库未就绪')
+  const row = store.getRow(Number(quizId))
+  if (!row) throw new Error('这道题已经不在库里了')
+  const settings = store.getSettings()
+  const baseUrl = normalizeBaseUrl(settings.llmBaseUrl)
+  if (!baseUrl) throw new Error('还没有配置接口地址（主窗口 → AI 设置）')
+  const apiKey = readLlmKey()
+  if (!apiKey) throw new Error('还没有填 API Key（主窗口 → AI 设置）')
+  const cfg: LlmConfig = { baseUrl, apiKey, model: settings.llmModel || 'deepseek-chat', count: 1 }
+  log('llm ask: quiz', quizId, 'q chars =', String(question ?? '').length)
+  return askQuestion(cfg, { content: row.content, answer: row.answer, analysis: row.analysis ?? '' }, String(question ?? ''))
+}
+
 /** 选一篇笔记 → 调模型 → 清洗 → 存进 pending 缓存，返回与导入完全同构的预览 */
 async function generatePreview(filePath: string): Promise<ImportPreview | null> {
   if (!store) throw new Error('数据库未就绪')
@@ -1181,6 +1202,10 @@ function registerIpc(): void {
       }
       return generatePreview(String(target))
     })
+  )
+  // v1.6 答疑：单问单答（上下文在 askModel 里按 id 从库里取，不带历史对话）
+  ipcMain.handle('llm:ask', (_e, quizId: number, question: string) =>
+    wrapAsync(() => askModel(Number(quizId), String(question ?? '')))
   )
   ipcMain.handle('db:tags', () => wrap(() => store!.getTags()))
 

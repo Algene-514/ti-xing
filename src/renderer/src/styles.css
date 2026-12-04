@@ -786,3 +786,115 @@ button.dnd-btn.on {
 .rate:hover {
   filter: brightness(1.1);
 }
+
+/* v1.6 弹窗答疑（单问单答，累积成对话） */
+.ask {
+  width: min(1000px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ask-open {
+  align-self: flex-start;
+  height: 42px;
+  padding: 0 20px;
+  font-size: 15px;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px dashed var(--line);
+  color: var(--muted);
+}
+
+.ask-open:hover {
+  color: var(--text);
+  border-color: #475569;
+}
+
+.ask-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ask-row {
+  display: flex;
+  gap: 10px;
+}
+
+.ask-input {
+  flex: 1;
+  height: 40px;
+  padding: 0 12px;
+  font-size: 15px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  outline: none;
+}
+
+.ask-input:focus {
+  border-color: var(--primary);
+}
+
+.ask-input::placeholder {
+  color: #64748b;
+}
+
+.ask-send {
+  width: 92px;
+  height: 40px;
+  font-size: 15px;
+  border-radius: 8px;
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.ask-send:disabled {
+  background: #334155;
+  border-color: #334155;
+  color: #64748b;
+  cursor: default;
+}
+
+.ask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+
+.ask-item {
+  border-left: 3px solid var(--line);
+  padding: 2px 0 2px 12px;
+}
+
+.ask-q {
+  font-size: 14px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.ask-a {
+  font-size: 15px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ask-err {
+  font-size: 14px;
+  color: var(--bad);
+}
+
+.ask-hint {
+  font-size: 12px;
+  color: #64748b;
+}
