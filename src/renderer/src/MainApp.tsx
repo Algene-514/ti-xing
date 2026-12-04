@@ -253,6 +253,22 @@ export default function MainApp(): JSX.Element {
     setToast('已删除')
   }
 
+  /** v1.7 顽固题：当成新题重来（s/d 回初始值，判定从此刻重新数） */
+  async function relearn(): Promise<void> {
+    if (!selected) return
+    const ok = window.confirm(
+      `把「${selected.content.slice(0, 20)}」当作新题重新学？\n\n这会把它的记忆强度和难度重置为初始值，之前的「不会」不再计入顽固判定。复习记录保留。`
+    )
+    if (!ok) return
+    const r = await window.tixing.resetLeech(selected.id)
+    if (!r.ok) {
+      setToast(r.error)
+      return
+    }
+    await refresh()
+    setToast('已重新开始学习这道题')
+  }
+
   async function startNow(): Promise<void> {
     const r = await window.tixing.startQuizNow()
     if (!r.ok) {
@@ -631,6 +647,11 @@ export default function MainApp(): JSX.Element {
               >
                 <div className="row-main">
                   <span className={'due ' + dueClass(r)}>{fmtDueLabel(r)}</span>
+                  {r.leech && (
+                    <span className="badge leech" title="连续多次「不会」，已移出常规复习批次">
+                      顽固
+                    </span>
+                  )}
                   <span className="row-title">{r.content.slice(0, 30)}</span>
                 </div>
                 <div className="row-sub">
@@ -685,7 +706,17 @@ export default function MainApp(): JSX.Element {
             <>
               <div className="detail-head">
                 <span className={'due ' + dueClass(selected)}>{fmtDueLabel(selected)}</span>
+                {selected.leech && (
+                  <span className="badge leech" title="连续多次「不会」，已移出常规复习批次">
+                    顽固
+                  </span>
+                )}
                 <div className="grow" />
+                {selected.leech && (
+                  <button className="ghost" onClick={() => void relearn()} title="当作新题重来，判定立刻清零">
+                    重新学习
+                  </button>
+                )}
                 <button className="ghost" onClick={startEdit}>
                   编辑
                 </button>
@@ -693,6 +724,12 @@ export default function MainApp(): JSX.Element {
                   删除
                 </button>
               </div>
+              {selected.leech && (
+                <div className="leech-note">
+                  这道题最近连续几次都被评为「不会」。它暂时不进常规复习，直到你点「重新学习」——
+                  不是放弃它，是别让它挤掉其它该复习的题。
+                </div>
+              )}
               <h3>题目</h3>
               <pre className="block">
                 <RichText text={selected.content} />

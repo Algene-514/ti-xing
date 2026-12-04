@@ -15,6 +15,7 @@ const api: TixingApi = {
   llmGenerate: (filePath) => ipcRenderer.invoke('llm:generate', filePath),
   llmAsk: (quizId, question) => ipcRenderer.invoke('llm:ask', quizId, question),
   assetSave: (bytes, ext) => ipcRenderer.invoke('asset:save', bytes, ext),
+  resetLeech: (id) => ipcRenderer.invoke('db:reset-leech', id),
   tags: () => ipcRenderer.invoke('db:tags'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),

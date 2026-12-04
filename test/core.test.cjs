@@ -655,5 +655,152 @@ async function testAsync(name, fn) {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  // ===== v1.7：迁移 4→5 / 顽固题（Leech）判定 / 重新学习 / 调度 =====
+
+  /** 建库并把版本推到 5 */
+  function freshV5() {
+    const { store, dir } = fresh()
+    store.migrateToV2()
+    store.migrateToV3()
+    store.migrateToV4()
+    store.migrateToV5()
+    return { store, dir }
+  }
+
+  /** 连续若干次「不会」 */
+  function failTimes(store, id, times, startAt) {
+    let now = startAt
+    for (let i = 0; i < times; i++) {
+      now += 1000
+      store.rate(id, 1, 0.85, now)
+    }
+    return now
+  }
+
+  test('v1.7 迁移：加 leech_reset_at 列（默认 0），可重复调用，重开不回退', () => {
+    const { store, dir } = fresh()
+    const now = Date.now()
+    store.create({ content: '迁移前的老题', answer: '', analysis: '' }, now)
+    store.migrateToV2()
+    store.migrateToV3()
+    store.migrateToV4()
+    store.migrateToV5()
+    assert.equal(store.getUserVersion(), 5)
+    assert.equal(store.isV5Ready(), true)
+
+    const row = store.inner().prepare('SELECT leech_reset_at FROM question WHERE content = ?').get('迁移前的老题')
+    assert.equal(row.leech_reset_at, 0, '从没重置过 = 0，全部历史都计入判定')
+
+    store.migrateToV5() // 幂等
+    assert.equal(store.getUserVersion(), 5)
+
+    store.close()
+    const reopened = new Store(join(dir, 't.db'))
+    assert.equal(reopened.getUserVersion(), 5, '重新打开不回退')
+    assert.equal(reopened.isV5Ready(), true)
+    reopened.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.7 判定：连续 4 次「不会」才是顽固；答对一次就断', () => {
+    const { store, dir } = freshV5()
+    const base = Date.now()
+    const id = store.create({ content: '顽固题', answer: 'A', analysis: '' }, base)
+
+    let now = failTimes(store, id, 3, base)
+    assert.equal(store.leechIds().has(id), false, '3 次还不够')
+
+    now += 1000
+    store.rate(id, 1, 0.85, now)
+    assert.equal(store.leechIds().has(id), true, '连续 4 次「不会」→ 顽固')
+
+    now += 1000
+    store.rate(id, 3, 0.85, now)
+    assert.equal(store.leechIds().has(id), false, '答对一次，连续计数断掉')
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.7 判定：跳过(0) / 稍后(−1) 不算「不会」', () => {
+    const { store, dir } = freshV5()
+    const base = Date.now()
+    const id = store.create({ content: '被跳过 4 次的题', answer: '', analysis: '' }, base)
+    let now = base
+    for (let i = 0; i < 4; i++) {
+      now += 1000
+      store.logSkip(id, now)
+      now += 1000
+      store.logSnooze(id, now)
+    }
+    assert.equal(store.leechIds().has(id), false, '跳过/稍后是时机信号，不是学习反馈')
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.7 重新学习：s/d 回初始、立刻可复习、判定清零，复习次数保留', () => {
+    const { store, dir } = freshV5()
+    const base = Date.now()
+    const id = store.create({ content: '要重新学的题', answer: '', analysis: '' }, base)
+    let now = failTimes(store, id, 4, base)
+    assert.equal(store.leechIds().has(id), true)
+
+    const before = store.getRow(id)
+    assert.equal(before.n, 4)
+
+    now += 1000
+    store.resetLeech(id, now)
+    const after = store.getRow(id)
+    assert.equal(after.s, 1.0, '记忆强度回初始值')
+    assert.equal(after.d, 5.0, '难度回初始值')
+    assert.equal(after.next_due, now, '立刻可以复习')
+    assert.equal(after.n, 4, '复习次数是历史统计，不清零')
+    assert.equal(store.leechIds().has(id), false, '判定从此刻重新数')
+
+    // 再来 3 次不会：仍然不够（重置之前的记录不计入）
+    let t = now
+    t = failTimes(store, id, 3, t)
+    assert.equal(store.leechIds().has(id), false, '重置后要重新攒够 4 次')
+    store.rate(id, 1, 0.85, t + 1000)
+    assert.equal(store.leechIds().has(id), true)
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.7 调度：顽固题不进常规批次；全是顽固题时放宽，不允许假空窗', () => {
+    const { store, dir } = freshV5()
+    const now = Date.now()
+    // 历史记录都放在 10 天前：否则会被「单题当日最多 2 次」挡掉，测的就不是顽固题了
+    const base = now - 10 * DAY
+
+    // A：顽固题（连续 4 次不会）
+    const a = store.create({ content: '顽固 A', answer: '', analysis: '' }, base)
+    failTimes(store, a, 4, base)
+    // B：正常到期题
+    const b = store.create({ content: '正常 B', answer: '', analysis: '' }, base)
+    store.rate(b, 3, 0.85, base + 5000)
+
+    // 两题都设成"现在到期"
+    store.inner().prepare('UPDATE question SET next_due = ? WHERE id IN (?, ?)').run(now, a, b)
+
+    const leech = store.leechIds()
+    assert.equal(leech.has(a), true)
+    const picked = pickCandidates(store.inner(), now, 5, leech)
+    const ids = picked.items.map((x) => x.id)
+    assert.deepEqual(ids, [b], '顽固题被排除，只留正常的 B')
+
+    // 把 B 也变成顽固题 → 全是顽固题，必须放宽，否则弹窗会说"没有题目"
+    failTimes(store, b, 4, base + 6000)
+    store.inner().prepare('UPDATE question SET next_due = ? WHERE id = ?').run(now, b)
+    const leech2 = store.leechIds()
+    assert.equal(leech2.size, 2)
+    const picked2 = pickCandidates(store.inner(), now, 5, leech2)
+    assert.equal(picked2.items.length, 2, '全顽固时放宽，题还是要弹出来')
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
   console.log(`\n全部 ${passed} 条核心断言通过`)
 })()

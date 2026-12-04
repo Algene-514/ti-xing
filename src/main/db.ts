@@ -16,6 +16,7 @@ import { calculateNextReview, R_NEW, type Rating } from '../shared/srs'
 import { normalizeDifficulty, parseDocument } from '../shared/parse'
 import { contentHash } from '../shared/hash'
 import { titleTextOf } from '../shared/plain'
+import { LEECH_STREAK, isLeechStats } from '../shared/leech'
 
 const DAY = 86_400_000
 
@@ -57,6 +58,8 @@ export class Store {
   private v3Ready: boolean
   /** user_version >= 4：source 列可用（v1.4.0，标 manual/import/ai） */
   private v4Ready: boolean
+  /** user_version >= 5：leech_reset_at 列可用（v1.7 顽固题） */
+  private v5Ready: boolean
 
   constructor(path: string) {
     this.path = path
@@ -68,6 +71,7 @@ export class Store {
     this.v2Ready = this.getUserVersion() >= 2
     this.v3Ready = this.getUserVersion() >= 3
     this.v4Ready = this.getUserVersion() >= 4
+    this.v5Ready = this.getUserVersion() >= 5
   }
 
   inner(): Database.Database {
@@ -216,6 +220,27 @@ export class Store {
     return this.v4Ready
   }
 
+  /**
+   * v4 → v5（v1.7）：只加一列 `leech_reset_at`（「重新学习」的时间点）。
+   * ALTER TABLE ADD COLUMN 是 SQLite 最安全的操作：不重写表、不动旧数据。
+   * 默认 0 = 从来没重置过，所有历史自评都计入顽固判定。
+   */
+  migrateToV5(): void {
+    const tx = this.db.transaction(() => {
+      if (!this.hasColumn('question', 'leech_reset_at')) {
+        this.db.exec('ALTER TABLE question ADD COLUMN leech_reset_at INTEGER NOT NULL DEFAULT 0')
+      }
+      this.db.pragma('user_version = 5')
+    })
+    tx()
+    this.v5Ready = true
+  }
+
+  /** v5 是否可用 */
+  isV5Ready(): boolean {
+    return this.v5Ready
+  }
+
   // ---------- 设置 ----------
 
   getSettings(): Settings {
@@ -288,6 +313,7 @@ export class Store {
     if (!row) return null
     const view = toView(row, now)
     this.fillTags([view])
+    this.fillLeech([view])
     return view
   }
 
@@ -352,6 +378,65 @@ export class Store {
     for (const v of views) v.tags = byId.get(v.id) ?? []
   }
 
+  // ---------- v1.7 顽固题（Leech） ----------
+
+  /**
+   * 顽固题集合：最近 LEECH_STREAK 次自评**全是「不会」**。
+   * 只看 `leech_reset_at` 之后的记录（「重新学习」把判定从这里重新数）。
+   * 用窗口函数一条 SQL 拿全部，避免逐题 N+1。
+   */
+  leechIds(): Set<number> {
+    if (!this.v5Ready) return new Set()
+    const rows = this.db
+      .prepare(
+        `WITH ranked AS (
+           SELECT r.question_id AS qid,
+                  r.rating AS rating,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY r.question_id
+                    ORDER BY r.reviewed_at DESC, r.id DESC
+                  ) AS rn
+             FROM review_log r
+             JOIN question q ON q.id = r.question_id
+            WHERE r.rating BETWEEN 1 AND 3
+              AND r.reviewed_at > COALESCE(q.leech_reset_at, 0)
+         )
+         SELECT qid, COUNT(*) AS total,
+                SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END) AS wrong
+           FROM ranked
+          WHERE rn <= ?
+          GROUP BY qid`
+      )
+      .all(LEECH_STREAK) as { qid: number; total: number; wrong: number }[]
+    const out = new Set<number>()
+    for (const r of rows) if (isLeechStats(r.total, r.wrong ?? 0)) out.add(r.qid)
+    return out
+  }
+
+  /** 给一批视图填 leech（与 fillTags 同风格：toView 本身不碰数据库） */
+  fillLeech(views: QuestionView[]): void {
+    if (views.length === 0) return
+    const ids = this.leechIds()
+    for (const v of views) v.leech = ids.has(v.id)
+  }
+
+  /**
+   * v1.7「重新学习」：把这题当新题重来。
+   * - s / d 回初始值（1.0 / 5.0），next_due = now（立刻可复习）
+   * - leech_reset_at = now：之前的「不会」不再计入顽固判定
+   * - n 不动（复习次数是历史统计，不是状态）
+   */
+  resetLeech(id: number, now: number): void {
+    if (!this.v5Ready) throw new Error('数据库还没有升级到 v5，先重启应用完成迁移')
+    const q = this.getRow(id)
+    if (!q) throw new Error('题目不存在')
+    this.db
+      .prepare(
+        'UPDATE question SET s = 1.0, d = 5.0, next_due = ?, leech_reset_at = ?, updated_at = ? WHERE id = ?'
+      )
+      .run(now, now, now, id)
+  }
+
   // ---------- 列表（v1.2：LIKE 搜索 + 标签筛选，SQL 过滤后内存按 R 排序） ----------
 
   list(filter: 'all' | 'today' | 'overdue', q: string, now: number, tag?: string | null): QuestionView[] {
@@ -393,6 +478,7 @@ export class Store {
     const rows = this.db.prepare(sql).all(...params) as QuestionRow[]
     const views = rows.map((r) => toView(r, now))
     this.fillTags(views)
+    this.fillLeech(views)
     return views.sort(compareByR)
   }
 

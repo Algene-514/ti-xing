@@ -170,6 +170,7 @@ async function bootstrap(): Promise<void> {
   await ensureV2Migration()
   await ensureV3Migration()
   await ensureV4Migration()
+  await ensureV5Migration()
   registerAssetProtocol()
   registerIpc()
   log('ipc registered')
@@ -337,6 +338,43 @@ async function ensureV4Migration(): Promise<void> {
       type: 'error',
       message: '题库升级失败',
       detail: `加列失败，数据库保持 user_version = 3。\n\n${msg}`,
+      buttons: ['好']
+    })
+  }
+}
+
+// ---------- v1.7：user_version 4 → 5（只加 leech_reset_at 列；同样先备份） ----------
+
+async function ensureV5Migration(): Promise<void> {
+  if (!store) return
+  const version = store.getUserVersion()
+  if (version >= 5) return
+  if (version !== 4) {
+    log('unexpected user_version, skip v5 migration:', version)
+    return
+  }
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  const backupPath = join(app.getPath('userData'), `ti-xing-backup-v5-${stamp}.db`)
+  try {
+    await store.backup(backupPath)
+    log('v5 backup ok:', backupPath)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v5 migration aborted: backup failed', msg)
+    // 顽固题是锦上添花的功能，备份失败就不升级，绝不动库
+    log('顽固题功能本次不可用（数据库保持 v4），题库与复习不受影响')
+    return
+  }
+  try {
+    store.migrateToV5()
+    log('migrated to user_version = 5')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v5 migration failed', msg)
+    void dialog.showMessageBox({
+      type: 'error',
+      message: '顽固题功能升级失败',
+      detail: `加列失败，数据库保持 user_version = 4。\n\n${msg}`,
       buttons: ['好']
     })
   }
@@ -601,7 +639,7 @@ function fireQuiz(manual: boolean): LaunchResult {
   const k = s.batchSize
   const kEff = computeBatchSize(store.totals(now).pending, k)
   if (kEff !== k) log('backlog expand: due', store.totals(now).pending, 'k', k, '->', kEff)
-  const picked = pickCandidates(store.inner(), now, kEff)
+  const picked = pickCandidates(store.inner(), now, kEff, store.leechIds())
 
   if (picked.items.length === 0) {
     if (!manual) setNextFire(now)
@@ -1206,6 +1244,14 @@ function registerIpc(): void {
   // v1.6 答疑：单问单答（上下文在 askModel 里按 id 从库里取，不带历史对话）
   ipcMain.handle('llm:ask', (_e, quizId: number, question: string) =>
     wrapAsync(() => askModel(Number(quizId), String(question ?? '')))
+  )
+  // v1.7 顽固题：「重新学习」= 当成新题重来，判定从这一刻重新数
+  ipcMain.handle('db:reset-leech', (_e, id: number) =>
+    wrap(() => {
+      store!.resetLeech(Number(id), Date.now())
+      log('leech reset:', id)
+      return store!.getView(Number(id), Date.now())
+    })
   )
   ipcMain.handle('db:tags', () => wrap(() => store!.getTags()))
 

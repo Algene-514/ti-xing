@@ -4,6 +4,8 @@
 
 > 到点锁屏，逼你答几道到期的题，答完立刻还你电脑。
 
+**当前版本 v1.7.0** · 2026-12-05 · Windows（便携绿色版 + NSIS 安装包）
+
 <p align="center">
   <img src="docs/screenshot-main.png" alt="主窗口：题库列表、题目详情与状态栏" width="100%" />
 </p>
@@ -40,6 +42,7 @@
 | AI 出题 | 选一篇笔记 → 调你自己的 OpenAI 兼容接口（DeepSeek / 通义 / Kimi / **本地 Ollama**）出题 → **走导入预览勾选后才入库**，标签取自笔记 |
 | 弹窗答疑 | 答案态点「不懂，问一下」→ 就这道题问一句，模型答完显示在答案下方。**单问单答**，只发题干+答案+解析+这一问，不带历史 |
 | 图片 | 编辑器里**粘贴或拖入**图片 → 存进 `userData/assets/<sha1>.<ext>`，题干留下 `![](asset://…)`；详情页与复习弹窗直接显示。只读本机文件，**从不联网** |
+| 顽固题（Leech） | 连续 4 次「不会」的题自动移出常规复习批次（列表标「顽固」），详情页可「重新学习」当新题重来；**全题库都是顽固题时自动放宽**，不允许弹窗说「没有题目」 |
 
 ### 主窗口快捷键
 
@@ -80,7 +83,9 @@ npm run dev
 
 ### 安装包
 
-从 [Releases](https://github.com/Algene-514/ti-xing/releases/latest) 下载 `tixing-setup-1.6.0.exe` 双击安装（建议安装在英文路径）。自行构建见下方「打包」。
+从 [Releases](https://github.com/Algene-514/ti-xing/releases/latest) 下载 `tixing-setup-1.7.0.exe` 双击安装（建议安装在英文路径）。自行构建见下方「打包」。
+
+> **绿色版便携模式**：把 `win-unpacked` 复制到英文路径后，在 `tixing.exe` 同目录放一个 `portable.txt`，数据就落在旁边的 `userdata\`（不写 `%APPDATA%`，卸载 = 删目录）。
 
 ## 使用方式
 
@@ -149,6 +154,17 @@ T_next = 9S(1/p − 1)                                  ← p = 目标保持率
 - **单题当日 ≤ 2 次**：否则「答错 → 6 小时后再见 → 又答错」的题会垄断每一次弹窗；
 - **免打扰期间不动任何 `next_due`**：只推迟「弹窗时刻」，绝不篡改复习计划本身。
 
+### 顽固题（Leech）
+
+有些题不是「没复习」，是**现在学不会**：S 已经触底 0.10、每次到期都来抢名额、每次都答「不会」。实测 3 道题吃掉了 31% 的复习名额、贡献 71% 的「不会」——继续按普通题调度，等于每次复习有三分之一的时间在陪它们演戏。
+
+规则：
+
+- **判定**：最近连续 4 次自评全是「不会」（`rating = 1`）。跳过（Esc）和稍后（S）不算，那是时机信号不是学习反馈。
+- **处置**：不进常规复习批次，列表和详情页标「顽固」。
+- **重来**：详情页「重新学习」→ S/D 回初始值、立刻可复习、判定从这一刻重新数（复习记录保留，不清历史）。
+- **兜底**：如果手上的题全是顽固题，仍然照常弹——宁可按低效复习，也不能让弹窗说「没有题目」。
+
 ## 技术栈与架构
 
 | 层 | 技术 | 职责 |
@@ -181,13 +197,13 @@ preload：contextBridge 把白名单 API 挂成 window.tixing
 ```
 src/
 ├─ main/      index.ts 窗口/托盘/计时/提示条/DND/稍后/备份 IPC
-│            db.ts      SQLite 建库迁移、CRUD、评分、日志、导入
-│            scheduler.ts  A 池到期题 + B 池新题 → 一批
+│            db.ts      SQLite 建库迁移、CRUD、评分、日志、导入、顽固题判定
+│            scheduler.ts  A 池到期题 + B 池新题 → 一批（顽固题默认不进）
 ├─ preload/   contextBridge → window.tixing
-├─ renderer/  MainApp.tsx（主窗口）QuizApp.tsx（全屏弹窗）styles.css
-└─ shared/    srs.ts / dnd.ts / derive.ts / md.ts（纯函数，可独立测试）
-test/         srs（16）+ dnd（9）+ core（23，真实 SQLite）
-scripts/      冒烟（25 条行为断言）、预编译包、图标、打包核验
+├─ renderer/  MainApp.tsx（主窗口）QuizApp.tsx（全屏弹窗）RichText.tsx MarkdownText.tsx styles.css
+└─ shared/    srs.ts / dnd.ts / derive.ts / md.ts / mdInline.ts / leech.ts / rich.ts（纯函数，可独立测试）
+test/         srs（16）+ dnd（9）+ rich（17）+ llm（25）+ core（38，真实 SQLite）
+scripts/      冒烟（141 条行为断言）、预编译包、图标、打包核验
 ```
 
 ## 测试
@@ -195,12 +211,12 @@ scripts/      冒烟（25 条行为断言）、预编译包、图标、打包核
 ```bash
 npm run test:parse  # 28 条：Markdown 解析（frontmatter/分块/quiz 块）+ 纯文本口径 + 去重指纹
 npm run test:assets # 9 条：图片改写、10MB 上限、改写前后指纹一致
-npm run test:rich   # 10 条：图片 token 切分（只认 asset://、外链当文本、大写归一、恶意 HTML 当文本）
-npm run test:llm    # 24 条：模型输出清洗 + 请求层（mock 服务：超时/401/5xx 重试）+ 答疑 prompt 与回答清洗
+npm run test:rich   # 17 条：图片 token 切分 + 行内 Markdown（只认 **加粗**/`代码`，2*3 不误伤）
+npm run test:llm    # 25 条：模型输出清洗 + 请求层（mock：超时/401/5xx 重试）+ 答疑 prompt 与回答清洗
 npm run test:srs    # 16 条：公式、常量、8 连对序列、间隔截断
 npm run test:dnd    # 9 条：免打扰（重点跨午夜）
-npm run test:core   # 33 条：真实 SQLite 集成（调度/评分/日志/导入去重/标签/迁移 2→3→4/来源标记/设置范围）
-npm test            # 以上全部（129 条）
+npm run test:core   # 38 条：真实 SQLite（调度/评分/日志/导入去重/标签/迁移 2→3→4→5/顽固题/设置范围）
+npm test            # 以上全部（142 条）
 npm run bench:import  # 200 文件导入预算（草案要求 3 秒内出预览）
 
 node scripts/smoke-v11.mjs  # 25 条界面行为断言（需开发版窗口 + CDP）
@@ -208,11 +224,11 @@ node scripts/smoke-v12.mjs  # 17 条：标签/搜索/快捷键/新建入口
 node scripts/smoke-v13.mjs  # 30 条：导入闭环（预览→提交→资产落盘→重复全跳过）
 node scripts/smoke-v14.mjs  # 25 条：AI 出题闭环（本地 mock 模型服务，不出网；含 Key 加密落库校验）
 node scripts/smoke-v15.mjs  # 21 条：图片闭环（四种格式显示 / 协议读图 naturalWidth / 粘贴插图 / 白名单）；带 exe 参数可测打包版
-node scripts/smoke-v16.mjs  # 20 条：弹窗答疑（入口按 Key 状态显隐 / 问答 / 输入框里按 1 不跳题 / 500 不写库）
+node scripts/smoke-v16.mjs  # 23 条：弹窗答疑（入口显隐 / 问答 / 输入框里按 1 不跳题 / Markdown 渲染 / 500 不写库）
 node scripts/verify-v13.mjs # 12 条：对打包产物核验（自动找最新 dist-v*，自己起绿色版）
 ```
 
-合计 129 条单元/集成断言 + 138 条界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 21 + v16 20）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
+合计 **142 条**单元/集成断言 + **141 条**界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 21 + v16 23）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
 
 ## 用 AI 出题
 
@@ -278,6 +294,7 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 | **v1.6.1** | 🧪 待验收 | 答疑 prompt 迭代：**先读题再答疑**，要求通俗（类比/举例/术语随手解释）+ 专业（条件边界说清、不确定就说），采样温度 0.55 |
 | **v1.6.2** | 🧪 待验收 | 答疑瘦身：读题改为「心里做、不输出」，只留答案正文（去小标题、去开场白），2–4 句 / 150 字 |
 | **v1.6.3** | 🧪 待验收 | 答疑回答支持行内 Markdown：`**加粗**`、`` `代码` ``（不认单星号斜体，避免误伤 `2*3`） |
+| **v1.7.0** | ✅ 当前版本 | 顽固题（Leech）：连续 4 次「不会」移出常规批次 + 详情页「重新学习」+ 全顽固时放宽；迁移 4→5（`leech_reset_at`） |
 | v1.3.1 | 🧭 顺延 | KaTeX 公式 + 基础 Markdown 渲染 |
 
 **明确不做**（防止功能膨胀，写下来就不加了）：统计图表 / 遗忘曲线、云同步与多设备、富文本编辑器、主题皮肤、连续天数与成就系统——这是刷题 App 的性格，不是题醒的。

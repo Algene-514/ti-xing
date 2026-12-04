@@ -22,6 +22,8 @@ export interface QuestionRow {
   content_hash?: string | null
   /** v1.4（user_version 4）：题目来源，便于日后批量清理 AI 生成的废题 */
   source?: QuestionSource | null
+  /** v1.7（user_version 5）：「重新学习」的时间点；这之前的自评不计入顽固判定 */
+  leech_reset_at?: number | null
 }
 
 /** v1.4：题目来源 */
@@ -37,6 +39,8 @@ export interface QuestionView extends QuestionRow {
   daysToDue: number | null
   /** v1.2 标签（列表行显示前 3 个，其余折叠为 +N） */
   tags: string[]
+  /** v1.7 顽固题：最近连续多次「不会」，默认不进复习批次 */
+  leech: boolean
 }
 
 /** v1.2 标签（只包含至少关联一道题的标签） */

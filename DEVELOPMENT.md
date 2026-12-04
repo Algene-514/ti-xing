@@ -700,3 +700,43 @@ v1.3.0 已经把图片复制进 `userData/assets/<sha1>.<ext>` 并把引用改�
 - `test/rich.test.ts` 10 → **17 条**：加粗切分、多段、`code` 内不解析加粗、`2*3` 不误伤、不闭合 `**`、`hasInlineFormat`。
 - `smoke-v16.mjs` 20 → **23 条**：mock 回答里塞 `**0/0 型**` 和 `` `导数存在` ``，断言页面出现 `<strong>` / `<code>`、且文本里不再有 `**`。
 
+## v1.7.0（顽固题 Leech）
+
+### 为什么做这个（数据支撑，不是拍脑袋）
+
+实测：3 道题（`penalty` / `residual` / `revenue`）吃掉 **31% 的复习名额**、贡献 **71% 的「不会」**，S 已经触底 `S_MIN = 0.10` 还在照常排队。这不是"没复习"，是**现在学不会**——继续按普通题调度，等于每次复习有三分之一的时间在陪它们演戏。
+
+### 判定口径
+
+**最近连续 4 次自评全是「不会」（`rating = 1`）**。只数 `rating 1–3`：Esc 跳过（0）和稍后（−1）是**时机信号**，不是学习反馈，不能混。
+
+判定用一条窗口函数 SQL 拿全部（避免逐题 N+1），见 `Store.leechIds()`：
+
+```sql
+SELECT ... ROW_NUMBER() OVER (PARTITION BY question_id ORDER BY reviewed_at DESC, id DESC) AS rn
+  FROM review_log ... WHERE rating BETWEEN 1 AND 3 AND reviewed_at > COALESCE(q.leech_reset_at, 0)
+```
+
+### 迁移 4 → 5
+
+只加一列 `leech_reset_at INTEGER NOT NULL DEFAULT 0`（`ALTER TABLE ADD COLUMN` 是 SQLite 最安全的操作：不重写表、不动旧数据）。**备份失败就不升级**，功能降级为不可用，题库与复习不受影响。
+
+### 调度与兜底
+
+- 顽固题默认不进 A 池（`pickCandidates(..., leech)` 多一个参数）。
+- **全题库都顽固时放宽**：把顽固题放回来 —— 宁可按低效复习，也不能让弹窗说「没有题目」。这条有专门的测试守着。
+
+### 「重新学习」的语义
+
+`s` / `d` 回初始值（1.0 / 5.0）、`next_due = now`、`leech_reset_at = now`（判定从此刻重新数），**`n` 不清零**（复习次数是历史统计，不是状态）。
+
+### 测试
+
+- `test/core.test.cjs` 33 → **38 条**：迁移幂等 + 重开不回退、连续 4 次才判顽固、答对一次就断、跳过/稍后不计入、重新学习后各项数值、调度排除与全顽固放宽。
+- 冒烟回归：`smoke-v11` 25 条、`smoke-v12` 17 条、`smoke-v16` 23 条全绿（调度与列表改动没碰坏旧行为）。
+- 合计 `npm test` **142 条**。
+
+### 一个测试上的坑
+
+写调度测试时把 4 次「不会」全放在"今天"，结果题被「单题当日 ≤ 2 次」挡掉，测出来的是上限而不是顽固判定 —— **构造历史数据一定要放到过去**（测试里用 `now - 10 * DAY`）。
+

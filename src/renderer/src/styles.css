@@ -889,6 +889,34 @@ button.dnd-btn.on {
   word-break: break-word;
 }
 
+/* v1.7 顽固题（Leech） */
+.badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.6;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.badge.leech {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.leech-note {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+
 /* v1.6.3：答疑回答里的行内 Markdown */
 .ask-a strong {
   color: #f1f5f9;
