@@ -702,21 +702,49 @@ async function testAsync(name, fn) {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  test('v1.7 判定：连续 4 次「不会」才是顽固；答对一次就断', () => {
+  test('v1.7 判定：最近 6 次里 4 次不会才算顽固；最近一次答对就立刻解除', () => {
     const { store, dir } = freshV5()
     const base = Date.now()
     const id = store.create({ content: '顽固题', answer: 'A', analysis: '' }, base)
 
     let now = failTimes(store, id, 3, base)
-    assert.equal(store.leechIds().has(id), false, '3 次还不够')
+    assert.equal(store.leechIds().has(id), false, '3 次还不够（样本 < 4）')
 
     now += 1000
     store.rate(id, 1, 0.85, now)
-    assert.equal(store.leechIds().has(id), true, '连续 4 次「不会」→ 顽固')
+    assert.equal(store.leechIds().has(id), true, '4 次全是「不会」→ 顽固')
 
     now += 1000
     store.rate(id, 3, 0.85, now)
-    assert.equal(store.leechIds().has(id), false, '答对一次，连续计数断掉')
+    assert.equal(store.leechIds().has(id), false, '最近一次答对 → 立刻解除（4/5 也不会被标）')
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.7 判定：中间夹一次「模糊」不打断（真实轨迹 1,1,2,1,3,1）', () => {
+    // 这条是 2026-12-05 用用户真实数据校准出来的：
+    // 旧口径"连续 4 次全 1"在真实使用里一道都触发不了，因为轨迹里常夹 2。
+    const { store, dir } = freshV5()
+    const base = Date.now()
+
+    const leechy = store.create({ content: 'penalty 形状', answer: '', analysis: '' }, base)
+    let t = base
+    for (const r of [1, 1, 3, 1, 2, 1, 1, 1].reverse()) {
+      t += 1000
+      store.rate(leechy, r, 0.85, t)
+    }
+    // 最近 6 次（新→旧）= 1,1,3,1,2,1 → 4 个 1 且最近是 1
+    assert.equal(store.leechIds().has(leechy), true, '夹着模糊也算顽固（4/6）')
+
+    const ok = store.create({ content: 'residual 形状', answer: '', analysis: '' }, base)
+    let t2 = base
+    for (const r of [3, 3, 1, 3, 3, 1].reverse()) {
+      t2 += 1000
+      store.rate(ok, r, 0.85, t2)
+    }
+    // 最近 6 次 = 1,3,3,1,3,3 → 只有 2 个 1
+    assert.equal(store.leechIds().has(ok), false, '2/6 不算顽固（S 还有救的题不能误伤）')
 
     store.close()
     rmSync(dir, { recursive: true, force: true })

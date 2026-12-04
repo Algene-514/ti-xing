@@ -16,7 +16,7 @@ import { calculateNextReview, R_NEW, type Rating } from '../shared/srs'
 import { normalizeDifficulty, parseDocument } from '../shared/parse'
 import { contentHash } from '../shared/hash'
 import { titleTextOf } from '../shared/plain'
-import { LEECH_STREAK, isLeechStats } from '../shared/leech'
+import { LEECH_WINDOW, isLeechStats } from '../shared/leech'
 
 const DAY = 86_400_000
 
@@ -381,7 +381,7 @@ export class Store {
   // ---------- v1.7 顽固题（Leech） ----------
 
   /**
-   * 顽固题集合：最近 LEECH_STREAK 次自评**全是「不会」**。
+   * 顽固题集合：最近 LEECH_WINDOW 次自评里 ≥LEECH_WRONG 次「不会」。
    * 只看 `leech_reset_at` 之后的记录（「重新学习」把判定从这里重新数）。
    * 用窗口函数一条 SQL 拿全部，避免逐题 N+1。
    */
@@ -402,14 +402,15 @@ export class Store {
               AND r.reviewed_at > COALESCE(q.leech_reset_at, 0)
          )
          SELECT qid, COUNT(*) AS total,
-                SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END) AS wrong
+                SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END) AS wrong,
+                MAX(CASE WHEN rn = 1 THEN rating ELSE 0 END) AS latest
            FROM ranked
           WHERE rn <= ?
           GROUP BY qid`
       )
-      .all(LEECH_STREAK) as { qid: number; total: number; wrong: number }[]
+      .all(LEECH_WINDOW) as { qid: number; total: number; wrong: number; latest: number }[]
     const out = new Set<number>()
-    for (const r of rows) if (isLeechStats(r.total, r.wrong ?? 0)) out.add(r.qid)
+    for (const r of rows) if (isLeechStats(r.total, r.wrong ?? 0, r.latest)) out.add(r.qid)
     return out
   }
 
