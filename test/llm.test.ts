@@ -263,7 +263,7 @@ await test('generateQuestions：空笔记直接拒绝，不发请求', async () 
 
 // ---------- v1.6 答疑 ----------
 
-await test('buildAskPrompt：带题目三件套 + 这一问，且先读题再答疑', () => {
+await test('buildAskPrompt：带题目三件套 + 这一问；读题在心里做，不许输出', () => {
   const p = buildAskPrompt(
     { content: '洛必达适用条件', answer: '0/0 或 ∞/∞ 型', analysis: '否则不能分别求导' },
     '为什么不能直接求导？'
@@ -272,11 +272,13 @@ await test('buildAskPrompt：带题目三件套 + 这一问，且先读题再答
   assert.ok(p.includes('0/0 或 ∞/∞ 型'))
   assert.ok(p.includes('否则不能分别求导'))
   assert.ok(p.includes('为什么不能直接求导？'))
-  assert.ok(p.includes('第一步 · 读题'), '要求先读题（用户 2026-12-05 提的第一条）')
-  assert.ok(p.includes('通俗') && p.includes('专业'), '要求通俗 + 专业并重')
+  assert.ok(p.includes('先在心里把题目读一遍'), '读题要内化（v1.6.2：用户嫌显式读题啰嗦）')
+  assert.ok(p.includes('不要写出来'), '读题的判断不准输出到屏幕')
+  assert.ok(!p.includes('第一步'), '不许再要求分两步输出')
+  assert.ok(p.includes('只输出答案正文') && p.includes('不要复述题目'), '只留答案正文')
+  assert.ok(p.includes('150'), '字数上限压到 150')
+  assert.ok(p.includes('通俗') && p.includes('专业'), '通俗 + 专业并重')
   assert.ok(p.includes('卖萌'), '把"有趣"的边界写死，否则模型会去讲段子')
-  assert.ok(p.includes('不重讲整道题'), '必须禁掉"重讲整题"')
-  assert.ok(p.includes('300'), '字数上限要写进 prompt')
 })
 
 await test('buildAskPrompt：空解析写（无）；空问题抛错', () => {
@@ -296,6 +298,16 @@ await test('normalizeAnswer：剥围栏、去开场白、压空行', () => {
   assert.equal(normalizeAnswer('```\n因为导数存在\n```'), '因为导数存在')
   assert.equal(normalizeAnswer('好的，这样理解：\n因为导数存在'), '因为导数存在')
   assert.equal(normalizeAnswer('第一行\n\n\n\n第二行'), '第一行\n\n第二行')
+})
+
+await test('normalizeAnswer：模型硬要贴【第一步·读题】之类的小标题也要剥掉（v1.6.2）', () => {
+  const reply = '【第一步 · 读题】关键是狭义/广义软件之分。\n\n【第二步 · 答疑】程序集合就是指可执行的代码本身。'
+  const out = normalizeAnswer(reply)
+  assert.ok(!out.includes('【'), '方括号小标题必须消失')
+  assert.ok(!out.includes('读题') && !out.includes('答疑'), '小标题字样必须消失')
+  assert.ok(out.includes('可执行的代码本身'), '正文保留')
+  assert.equal(normalizeAnswer('答疑：因为 0/0 才是不定式'), '因为 0/0 才是不定式')
+  assert.equal(normalizeAnswer('第二步：先看定义域'), '先看定义域')
 })
 
 await test('normalizeAnswer：超长截断；空回复抛错', () => {
@@ -323,7 +335,10 @@ await test('askQuestion：端到端，只发一次请求（不带历史），温
     assert.equal(r.answer, '因为 0/0 时两个函数都趋近 0。')
     assert.equal(state.hits, 1, '答疑只发一次请求')
     assert.equal(body?.temperature, ASK_TEMPERATURE, '答疑用 ASK_TEMPERATURE（0.55），不是出题的 0.4')
-    assert.ok(String(body?.messages?.[0]?.content ?? '').includes('第一步 · 读题'), '发出去的 prompt 要求先读题')
+    assert.ok(
+      String(body?.messages?.[0]?.content ?? '').includes('先在心里把题目读一遍'),
+      '发出去的 prompt 要求"心里读题、不输出"'
+    )
   } finally {
     await close(server)
   }

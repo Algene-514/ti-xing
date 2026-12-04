@@ -255,7 +255,6 @@ export default function QuizApp(): JSX.Element {
                       ))}
                     </div>
                   )}
-                  <div className="ask-hint">单问单答：每次只把这题和这一问发给模型，不带历史</div>
                 </div>
               )}
             </div>
