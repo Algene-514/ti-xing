@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { QuizItem, Rating } from '../../shared/types'
 import { RichText } from './RichText'
+import { MarkdownText } from './MarkdownText'
 
 function dueText(it: QuizItem): string {
   if (it.isNew) return '新题'
@@ -249,7 +250,9 @@ export default function QuizApp(): JSX.Element {
                           {item.err ? (
                             <div className="ask-err">{item.err}</div>
                           ) : (
-                            <div className="ask-a">{item.a}</div>
+                            <div className="ask-a">
+                              <MarkdownText text={item.a} />
+                            </div>
                           )}
                         </div>
                       ))}

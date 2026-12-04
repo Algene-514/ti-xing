@@ -50,7 +50,7 @@ mkdirSync(userData, { recursive: true })
 
 // ---------- mock 模型服务 ----------
 let mockMode = 'ok'
-const ANSWER = '好的，你的问题可以这样理解：\n因为 0/0 型时分子分母都趋于 0，导数存在才能分别求导。'
+const ANSWER = '好的，你的问题可以这样理解：\n因为 **0/0 型** 时分子分母都趋于 0，`导数存在` 才能分别求导。'
 const mock = createServer((req, res) => {
   req.on('data', () => {})
   req.on('end', () => {
@@ -266,6 +266,8 @@ try {
     await evalOn(quiz, `JSON.stringify({
       q: document.querySelector('.ask-q')?.textContent ?? '',
       a: document.querySelector('.ask-a')?.textContent ?? '',
+      strong: document.querySelector('.ask-a strong')?.textContent ?? '',
+      code: document.querySelector('.ask-a code')?.textContent ?? '',
       err: document.querySelector('.ask-err')?.textContent ?? '',
       head: document.querySelector('.quiz-head span').textContent
     })`)
@@ -273,6 +275,9 @@ try {
   check(answered.q.includes('为什么不能直接求导'), `问句显示在页面上（${answered.q}）`)
   check(answered.a.length > 0 && !answered.err, `拿到回答（${answered.a.slice(0, 24)}…）`)
   check(!answered.a.startsWith('好的，'), '模型开场白被剥掉')
+  check(answered.strong === '0/0 型', `**加粗** 渲染成 <strong>（实际「${answered.strong}」）`)
+  check(!answered.a.includes('**'), '回答里不再露出 ** 原文')
+  check(answered.code === '导数存在', '`行内代码` 渲染成 <code>')
   check(answered.head === before, '答完不跳题')
 
   // ---------- 5. 键盘冲突：输入框里打「1」不能评分 ----------

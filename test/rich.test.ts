@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict'
 import { hasAssetImage, tokenizeRich } from '../src/shared/rich.ts'
+import { hasInlineFormat, tokenizeInline } from '../src/shared/mdInline.ts'
 
 let passed = 0
 function test(name: string, fn: () => void): void {
@@ -94,6 +95,56 @@ test('恶意文本不会被当成 HTML（token 化后仍是纯文本）', () => 
   assert.equal(t.length, 1)
   assert.equal(t[0].type, 'text')
   assert.equal(t[0].text, '<img src=x onerror=alert(1)>')
+})
+
+// ---------- v1.6.3：行内 Markdown（**加粗** / `代码`） ----------
+
+test('行内：纯文本原样一个 token', () => {
+  assert.deepEqual(tokenizeInline('就是一句话'), [{ type: 'text', text: '就是一句话' }])
+})
+
+test('行内：**加粗** 切成 text / bold / text', () => {
+  const t = tokenizeInline('狭义软件通常指**程序和数据**，不含文档')
+  assert.equal(t.length, 3)
+  assert.deepEqual(t[0], { type: 'text', text: '狭义软件通常指' })
+  assert.deepEqual(t[1], { type: 'bold', text: '程序和数据' })
+  assert.equal(t[2].type, 'text')
+})
+
+test('行内：多个加粗 + 行首行尾都能切', () => {
+  const t = tokenizeInline('**甲**中间**乙**')
+  assert.deepEqual(
+    t.map((x) => [x.type, x.text]),
+    [
+      ['bold', '甲'],
+      ['text', '中间'],
+      ['bold', '乙']
+    ]
+  )
+})
+
+test('行内：`代码` 渲染成 code，且里面不解析加粗', () => {
+  const t = tokenizeInline('用 `**x**` 表示加粗')
+  assert.equal(t[1].type, 'code')
+  assert.equal(t[1].text, '**x**')
+})
+
+test('行内：单个 * 不误伤（乘法必须原样）', () => {
+  assert.deepEqual(tokenizeInline('2*3=6'), [{ type: 'text', text: '2*3=6' }])
+  assert.deepEqual(tokenizeInline('a*b'), [{ type: 'text', text: 'a*b' }])
+})
+
+test('行内：不闭合的 ** 当普通文本，不吞内容', () => {
+  const t = tokenizeInline('这里 **没闭合')
+  assert.equal(t.length, 1)
+  assert.equal(t[0].type, 'text')
+  assert.equal(t[0].text, '这里 **没闭合')
+})
+
+test('hasInlineFormat：判断有没有格式可渲染', () => {
+  assert.equal(hasInlineFormat('普通文字'), false)
+  assert.equal(hasInlineFormat('**粗**'), true)
+  assert.equal(hasInlineFormat('`x`'), true)
 })
 
 console.log(`\n全部 ${passed} 条断言通过`)
