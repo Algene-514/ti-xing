@@ -1,11 +1,11 @@
-import { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, powerMonitor, safeStorage, screen } from 'electron'
+import { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, powerMonitor, protocol, safeStorage, screen } from 'electron'
 import { appendFileSync, copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DuplicateQuestionError, Store } from './db'
 import { pickCandidates } from './scheduler'
-import { countImageRefs, rewriteImages } from './assets'
+import { countImageRefs, isAssetName, mimeOf, rewriteImages, saveImageBuffer } from './assets'
 import { generateQuestions, type LlmConfig } from './llm'
 import { toView } from '../shared/derive'
 import { dndResumeAt, fmtHHMM, inDnd, parseHHMM } from '../shared/dnd'
@@ -49,6 +49,12 @@ function log(...parts: unknown[]): void {
   }
 }
 log('module loaded')
+
+// v1.5.0：asset:// 必须在 app ready **之前**声明成「标准 + 安全」协议。
+// 否则 <img src="asset://..."> 会被 Chromium 当成未知协议直接拒绝（不是 404，是干脆不请求）。
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'asset', privileges: { standard: true, secure: true, supportFetchAPI: true } }
+])
 
 // 启动兼容性（实测结论，见 README「启动兼容性」）：
 // 本机（Windows 11 10.0.26200，且 electron.exe 位于含中文的路径）Chromium 的沙箱初始化
@@ -158,6 +164,7 @@ async function bootstrap(): Promise<void> {
   await ensureV2Migration()
   await ensureV3Migration()
   await ensureV4Migration()
+  registerAssetProtocol()
   registerIpc()
   log('ipc registered')
   createTray()
@@ -794,6 +801,37 @@ function assetsDirPath(): string {
   return join(app.getPath('userData'), 'assets')
 }
 
+/**
+ * v1.5.0：asset://<sha1>.<ext> 只从 userData/assets 读，文件名必须严格匹配白名单。
+ * 这是页面能显示图片的唯一入口，也是路径穿越的唯一防线。
+ */
+function registerAssetProtocol(): void {
+  protocol.handle('asset', (request) => {
+    try {
+      // asset://<name> 在 standard scheme 下会被解析成 host=<name>、pathname=/
+      const u = new URL(request.url)
+      const raw = `${u.host}${u.pathname}`.replace(/\/+$/, '')
+      const name = decodeURIComponent(raw)
+      if (!isAssetName(name)) {
+        log('asset 请求被拒（文件名不合规）:', raw.slice(0, 80))
+        return new Response('bad asset name', { status: 400 })
+      }
+      const file = join(assetsDirPath(), name)
+      const data = readFileSync(file)
+      return new Response(new Uint8Array(data), {
+        headers: {
+          'Content-Type': mimeOf(extname(name)),
+          // 文件名就是内容的 sha1，可以永久缓存
+          'Cache-Control': 'public, max-age=31536000, immutable'
+        }
+      })
+    } catch {
+      return new Response('asset not found', { status: 404 })
+    }
+  })
+  log('asset protocol registered')
+}
+
 function collectMarkdown(root: string, out: string[], depth = 0): void {
   if (depth > 12 || out.length >= MAX_SCAN_FILES) return
   let entries: import('node:fs').Dirent[]
@@ -1115,6 +1153,14 @@ function registerIpc(): void {
   )
   ipcMain.handle('import:commit', (_e, previewId: string, indices: number[]) =>
     wrap(() => commitImport(String(previewId ?? ''), Array.isArray(indices) ? indices : []))
+  )
+
+  // v1.5.0：粘贴 / 拖放拿到的图片字节 → 落地成 asset://（题目表单用）
+  ipcMain.handle('asset:save', (_e, bytes: Uint8Array | ArrayBuffer, ext: string) =>
+    wrap(() => {
+      const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayBuffer)
+      return saveImageBuffer(buf, String(ext ?? ''), assetsDirPath())
+    })
   )
 
   // v1.4.0 AI 出题：Key 只进不出；generate 直接复用导入的预览管道

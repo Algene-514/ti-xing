@@ -2,9 +2,12 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- v1.5.0：img-src 必须放行 asset:，否则 protocol.handle 送到的图会被 CSP 拦掉
+         （元素在、naturalWidth=0、onerror，看起来像协议没实现）。仍然不放行 http/https，
+         外链图片这条"不联网"的红线由 CSP 兜底。 -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: http://localhost:*; img-src 'self' data:"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' ws: http://localhost:*; img-src 'self' data: asset:"
     />
     <title>题醒</title>
   </head>

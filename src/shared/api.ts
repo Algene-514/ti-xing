@@ -45,6 +45,8 @@ export interface TixingApi {
   llmSetKey(key: string): Promise<Res<LlmKeyState>>
   /** v1.4.0：选一篇笔记 → 调模型出题 → 返回与导入同构的预览（取消返回 null） */
   llmGenerate(filePath?: string): Promise<Res<ImportPreview | null>>
+  /** v1.5.0：把图片字节落进 userData/assets，返回 asset:// 地址（题目表单粘贴/拖放用） */
+  assetSave(bytes: Uint8Array, ext: string): Promise<Res<{ url: string; name: string }>>
   /** v1.2 标签列表（只含有关联题目的标签） */
   tags(): Promise<Res<TagInfo[]>>
   getSettings(): Promise<Res<Settings>>

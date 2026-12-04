@@ -576,6 +576,22 @@ button.dnd-btn.on {
   color: var(--warn, #f0b429);
 }
 
+/* ---------- v1.5.0 题目里的图片 ---------- */
+/* 用 inline-block 而不是 block：图片夹在文字中间时不至于把一行拆成三行 */
+.rich-img {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: 6px;
+  margin: 4px 0;
+  background: var(--panel);
+}
+
+.quiz .rich-img {
+  max-height: 40vh;
+}
+
 /* ---------- v1.4.0 AI 出题设置弹窗 ---------- */
 
 .llm-modal {

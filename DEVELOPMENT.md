@@ -156,15 +156,18 @@ v1.3.0 起**推翻这条**，理由不是偏好而是功能冲突：
 src/shared/   srs.ts（DSR 公式与常量）、derive.ts（状态/R/逾期）、md.ts（旧入口薄封装）、
               parse.ts（v1.3 解析：frontmatter/分块/quiz 块）、plain.ts（纯文本口径：title/去重基准）、
               hash.ts（content_hash，只准主进程 import）、llmParse.ts（v1.4 模型输出清洗，纯函数）、
+              rich.ts（v1.5 文本/图片 token 切分，纯函数）、
               types.ts、api.ts、settings.ts、dnd.ts
-src/main/     index.ts（托盘/计时/弹窗/IPC/备份恢复/单实例/导入预览/AI 出题）、
+src/main/     index.ts（托盘/计时/弹窗/IPC/备份恢复/单实例/导入预览/AI 出题/asset 协议）、
               db.ts（建库、迁移 1→2→3→4、CRUD、导入）、scheduler.ts（分池取候选）、
-              assets.ts（图片改写与落盘）、llm.ts（v1.4 唯一出网处，含 Key）
+              assets.ts（图片改写、落盘、白名单）、llm.ts（v1.4 唯一出网处，含 Key）
 src/preload/  contextBridge → window.tixing
-src/renderer/ MainApp.tsx（两栏主窗口 + 导入预览 + AI 设置弹窗）、QuizApp.tsx（全屏弹窗）、styles.css
-scripts/      gen-icon.mjs、fetch-prebuild.mjs、install-electron.mjs、verify-dsr.mjs、test-core.mjs、bench-import.mjs
-test/         parse.test.ts（解析/口径/指纹）、assets.test.ts（图片改写）、llm.test.ts（模型输出清洗 + mock 请求）、
-              srs.test.ts、dnd.test.ts、core.test.cjs（真实 SQLite）
+src/renderer/ MainApp.tsx（两栏主窗口 + 导入预览 + AI 设置弹窗）、QuizApp.tsx（全屏弹窗）、
+              RichText.tsx（v1.5 图片渲染）、styles.css
+scripts/      gen-icon.mjs、fetch-prebuild.mjs、install-electron.mjs、verify-dsr.mjs、test-core.mjs、
+              bench-import.mjs、smoke-v15.mjs（图片闭环，源码产物与打包版通用）
+test/         parse.test.ts（解析/口径/指纹）、assets.test.ts（图片改写）、rich.test.ts（token 切分）、
+              llm.test.ts（模型输出清洗 + mock 请求）、srs.test.ts、dnd.test.ts、core.test.cjs（真实 SQLite）
 ```
 
 ## 导入语法（唯一契约）
@@ -199,12 +202,15 @@ difficulty: 3
 ```bash
 npm run test:parse  # 纯函数：Markdown 解析 / 纯文本口径 / 去重指纹（28 条）
 npm run test:assets # 图片改写：白名单、10MB 上限、改写前后指纹一致（9 条）
+npm run test:rich   # 图片 token 切分：只认 asset://、外链当文本、大写归一、恶意 HTML（10 条）
 npm run test:llm    # 模型输出清洗 + 请求层（本地 mock：超时 / 401 不重试 / 5xx 重试一次）（17 条）
 npm run test:srs    # 纯函数：公式、常量、Markdown 切分（16 条）
 npm run test:dnd    # 纯函数：免打扰跨午夜（9 条）
 npm run test:core   # 真实 SQLite：调度、状态、级联删除、导入去重、迁移 2→3→4、来源标记（33 条）
 npm run bench:import # 200 文件导入预算（草案要求 3 秒内出预览）
 ```
+
+合计 **122 条**（`npm test` 串起来跑）。
 
 `test:core` 会先用 esbuild 把 `db.ts`/`scheduler.ts` 打成 CJS，再用 **Electron 的 Node**
 （`ELECTRON_RUN_AS_NODE=1`）跑，因为 better-sqlite3 编译的是 Electron ABI（130）。
@@ -217,9 +223,9 @@ npm run build
 node node_modules/electron-builder/cli.js --win nsis --x64 --config.electronDist=node_modules/electron/dist
 ```
 
-产物（`dist/`）：
+产物（`dist-v<版本>/`，每版一个目录，别复用旧目录）：
 
-- `tixing-setup-1.1.1.exe` —— NSIS 安装包（80.7 MB，默认装到 `%LOCALAPPDATA%\Programs\tixing`，快捷方式名「题醒」）
+- `tixing-setup-1.5.0.exe` —— NSIS 安装包（84.7 MB，默认装到 `%LOCALAPPDATA%\Programs\tixing`，快捷方式名「题醒」）
 - `win-unpacked/` —— 绿色版，整个目录复制到**英文路径**即可直接运行
 
 打包时的环境变量（本机必需，缺一个就会失败）：
@@ -532,3 +538,56 @@ node scripts/smoke-v12.mjs # 17 条：标签显示/折叠/筛选、搜索 AND/�
 - **测试不能打真实 API**：`llm.test.ts` 与 `smoke-v14` 都起本地 http 服务当 mock —— 否则测试依赖用户有没有 Key、还会烧钱。
 - **`verify-v13.mjs` 写死了 `dist-v130`**：每版目录名都变，改成扫描 `dist-v*` 取最新。
 - **打包版 safeStorage 必须单独验**：开发模式能用不代表 asar 里能用（DPAPI 走主进程，理论上一致，但 `smoke-v14` 验的是开发版，`verify-v13` 补了打包版那一条）。
+
+## v1.5.0（图片闭环）
+
+v1.3.0 已经把图片复制进 `userData/assets/<sha1>.<ext>` 并把引用改写成 `asset://`，但**渲染侧三处全断**：没有注册 `asset://` 协议、详情页与弹窗全是 `<pre>{text}</pre>` 纯文本、编辑器没有任何粘贴/拖放入口。v1.5.0 只补这三处，不碰 Markdown 排版（那是 v1.3.1）。
+
+### 变更
+
+- `src/shared/rich.ts`（新增，纯函数）：`tokenizeRich(text)` 切成 text / image token；`hasAssetImage()`。**只认 `asset://<40hex>.<ext>`，外链图片一律当纯文本**。
+- `src/renderer/src/RichText.tsx`（新增）：用 React 节点拼 `<img className="rich-img">`，**不用 `dangerouslySetInnerHTML`** —— 其余文本原样当文本节点，天然免疫 XSS。
+- `src/main/assets.ts`：`saveImageBuffer`（字节 → sha1 落盘）、`isAssetName`（白名单 `/^[0-9a-f]{40}\.(png|jpg|jpeg|gif|webp|bmp)$/`）、`mimeOf`。
+- `src/main/index.ts`：模块顶层 `protocol.registerSchemesAsPrivileged([{scheme:'asset', privileges:{standard:true, secure:true, supportFetchAPI:true}}])`、`registerAssetProtocol()`、`asset:save` IPC；bootstrap 里 `registerAssetProtocol()` 必须在 `registerIpc()` **之前**。
+- `src/renderer/index.html`：CSP 的 `img-src` 放行 `asset:`（见下一条坑）。
+- `src/renderer/src/MainApp.tsx` / `QuizApp.tsx` / `styles.css`：三处 `<pre>` 换 `<RichText>`；三个 textarea 加 `imageHandlers(field)`（onPaste / onDragOver / onDrop）+ `insertImageFile()`（落盘 → 光标处插 `![](asset://…)`）。
+
+### 这一版唯一的拦路虎是 CSP，不是协议
+
+症状极具欺骗性：`<img>` 元素**确实在 DOM 里**、`src` 正确、但 `naturalWidth === 0` 且触发 `onerror`。看起来像 `protocol.handle` 没实现或者是 404，实际上 `src/renderer/index.html` 里的 `img-src 'self' data:` 把 `asset:` 全拒了 —— 请求根本没发出，控制台才有一行 CSP 的 Refused。
+
+**排查顺序（下次直接照这个来）**：DOM 里有没有 img → 有 → 先看 CSP `img-src`，再去怀疑协议。
+
+顺带把交接文档里的三个疑点证伪了（全部实测通过）：
+
+- `registerSchemesAsPrivileged` 放在模块顶层（`log('module loaded')` 之后、`whenReady` 之前）执行，正常
+- standard scheme 下 `asset://<sha1>.png` 被解析成 `host=<sha1>.png` + `pathname=/`，`${u.host}${u.pathname}` 去尾斜杠的拼法正确
+- `new Response(new Uint8Array(data), {headers})` 在 Electron 33 里被接受
+
+### 安全边界
+
+- 文件名白名单是路径穿越的唯一防线：`asset://` 后的名字必须严格匹配 40 位小写 hex + 白名单扩展名，别放宽。
+- 外链图片（`https://…`）不下载、不渲染，按纯文本显示；CSP 也不放行 `http/https` 的 `img-src`。这条"不联网"的红线由**两层**兜着（`rich.ts` 只认 `asset://` + CSP）。
+- 图只从 `userData/assets` 读，且 Content-Type 由扩展名决定。
+
+### 测试
+
+- `test/rich.test.ts` 10 条：切分、多图、外链不渲染、大写归一、恶意 HTML 当文本
+- `scripts/smoke-v15.mjs` **18 条**：真实 Electron + CDP，一条命令既测源码产物也测打包版（`node scripts/smoke-v15.mjs <tixing.exe>`）。覆盖 assetSave 返回格式、sha1 去重、协议读图（`naturalWidth` 是协议真正工作的唯一铁证）、四条非法地址 + 主进程拒绝日志计数、UI 粘贴插图、保存后详情页解码、复习弹窗解码、assets 落盘
+- `npm test` 从 112 条变 **122 条**（此前 `test:rich` 没串进 `test`，实际上是漏跑的）
+
+### 验收
+
+- [x] `tsc --noEmit` 干净、`npm run build` 成功、`npm test` 122 条全绿
+- [x] smoke-v15 源码产物 18 条全绿
+- [x] smoke-v15 打包版 18 条全绿（绿色版复制到纯英文路径 `C:\tixing-v150-test` 跑，asar 内 `protocol.handle` 行为一致）
+- [ ] 真机：Windows 截图粘贴（脚本用的是构造的 `File`，真实剪贴板路径未验）
+- [ ] 真机：从资源管理器拖入 png
+- [ ] 真机：webp / bmp 显示（`mimeOf` 有映射，但没实际喂过这两种格式）
+
+### 本轮踩的坑
+
+- **CSP 比协议更容易骗人**：见上。
+- **受限文件沙箱下 electron 根本起不来**：日志停在 `calling whenReady` 再无输出、CDP 连不上。与 `npm run build` 的 `spawn EPERM` 同一类限制 —— 结论：**Electron 冒烟必须在放宽文件权限后跑**。
+- **`test:rich` 忘了串进 `npm test`**：新测试文件创建了但没进链，`npm test` 一直是 112 条。每加一个测试文件，必须同时改 `test` 脚本。
+

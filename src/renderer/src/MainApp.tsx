@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ClipboardEvent as RClipboardEvent, DragEvent as RDragEvent } from 'react'
+import { RichText } from './RichText'
 import type {
   FilterKey,
   ImportPreview,
@@ -403,8 +405,67 @@ export default function MainApp(): JSX.Element {
     }
   }
 
+  // ---------- v1.5.0 图片：粘贴 / 拖放 → 落盘 → 光标处插入引用 ----------
+
+  /** 图片落进 userData/assets，然后在光标处插 `![](asset://xxx.png)`（只认图片，普通文字粘贴不拦） */
+  async function insertImageFile(
+    file: File,
+    field: 'content' | 'answer' | 'analysis',
+    el: HTMLTextAreaElement
+  ): Promise<void> {
+    const MAX = 10 * 1024 * 1024
+    if (file.size > MAX) {
+      setToast(`图片超过 10MB（${(file.size / 1024 / 1024).toFixed(1)}MB），没有插入`)
+      return
+    }
+    const ext = (file.type.split('/')[1] ?? 'png').replace('jpeg', 'jpg')
+    let bytes: Uint8Array
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer())
+    } catch {
+      setToast('读不了这张图片')
+      return
+    }
+    const r = await window.tixing.assetSave(bytes, ext)
+    if (!r.ok) {
+      setToast(`插图失败：${r.error}`)
+      return
+    }
+    const md = `![](${r.data.url})`
+    const start = el.selectionStart ?? form[field].length
+    const end = el.selectionEnd ?? start
+    const next = form[field].slice(0, start) + md + form[field].slice(end)
+    setForm((f) => ({ ...f, [field]: next }))
+    requestAnimationFrame(() => {
+      el.focus()
+      el.selectionStart = el.selectionEnd = start + md.length
+    })
+  }
+
+  /** 三个编辑框共用：粘贴剪贴板里的图 / 拖入图片文件 */
+  function imageHandlers(field: 'content' | 'answer' | 'analysis') {
+    return {
+      onPaste: (e: RClipboardEvent<HTMLTextAreaElement>) => {
+        const file = Array.from(e.clipboardData?.files ?? []).find((f) => f.type.startsWith('image/'))
+        if (!file) return
+        e.preventDefault()
+        void insertImageFile(file, field, e.currentTarget)
+      },
+      onDragOver: (e: RDragEvent<HTMLTextAreaElement>) => {
+        if (Array.from(e.dataTransfer?.types ?? []).includes('Files')) e.preventDefault()
+      },
+      onDrop: (e: RDragEvent<HTMLTextAreaElement>) => {
+        const file = Array.from(e.dataTransfer?.files ?? []).find((f) => f.type.startsWith('image/'))
+        if (!file) return
+        e.preventDefault()
+        void insertImageFile(file, field, e.currentTarget)
+      }
+    }
+  }
+
   const emptyHint =
     snap?.total === 0 ? '题库还是空的，点「+ 新建题目」录一道' : query ? '没有匹配的题目' : '这个筛选下没有题目'
+
   return (
     <div className="app">
       <header className="topbar">
@@ -633,11 +694,17 @@ export default function MainApp(): JSX.Element {
                 </button>
               </div>
               <h3>题目</h3>
-              <pre className="block">{selected.content}</pre>
+              <pre className="block">
+                <RichText text={selected.content} />
+              </pre>
               <h3>答案</h3>
-              <pre className="block">{selected.answer || '（空）'}</pre>
+              <pre className="block">
+                <RichText text={selected.answer || '（空）'} />
+              </pre>
               <h3>解析</h3>
-              <pre className="block">{selected.analysis || '（无）'}</pre>
+              <pre className="block">
+                <RichText text={selected.analysis || '（无）'} />
+              </pre>
               {selected.tags.length > 0 && (
                 <>
                   <h3>标签</h3>
@@ -675,19 +742,22 @@ export default function MainApp(): JSX.Element {
                 autoFocus
                 value={form.content}
                 onChange={(e) => setForm({ ...form, content: e.target.value })}
-                placeholder="题干，支持多行"
+                placeholder="题干，支持多行；可粘贴或拖入图片"
+                {...imageHandlers('content')}
               />
               <h3>答案</h3>
               <textarea
                 value={form.answer}
                 onChange={(e) => setForm({ ...form, answer: e.target.value })}
-                placeholder="可为空"
+                placeholder="可为空；可粘贴或拖入图片"
+                {...imageHandlers('answer')}
               />
               <h3>解析</h3>
               <textarea
                 value={form.analysis}
                 onChange={(e) => setForm({ ...form, analysis: e.target.value })}
-                placeholder="可为空"
+                placeholder="可为空；可粘贴或拖入图片"
+                {...imageHandlers('analysis')}
               />
               <h3>标签</h3>
               <input

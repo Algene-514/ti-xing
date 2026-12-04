@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { QuizItem, Rating } from '../../shared/types'
+import { RichText } from './RichText'
 
 function dueText(it: QuizItem): string {
   if (it.isNew) return '新题'
@@ -138,21 +139,29 @@ export default function QuizApp(): JSX.Element {
 
       {!revealed ? (
         <div className="quiz-body">
-          <pre className="q-text">{it.content}</pre>
+          <pre className="q-text">
+            <RichText text={it.content} />
+          </pre>
           <button className="reveal" onClick={() => setRevealed(true)}>
             显示答案 · 空格
           </button>
         </div>
       ) : (
         <div className="quiz-body">
-          <pre className="q-text small">{it.content}</pre>
+          <pre className="q-text small">
+            <RichText text={it.content} />
+          </pre>
           <div className="answer-box">
             <div className="label">答案</div>
-            <pre className="a-text">{it.answer || '（无答案）'}</pre>
+            <pre className="a-text">
+              <RichText text={it.answer || '（无答案）'} />
+            </pre>
             {it.analysis && (
               <>
                 <div className="label">解析</div>
-                <pre className="a-text">{it.analysis}</pre>
+                <pre className="a-text">
+                  <RichText text={it.analysis} />
+                </pre>
               </>
             )}
           </div>

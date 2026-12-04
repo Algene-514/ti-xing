@@ -7,11 +7,59 @@
 //   - 按内容 sha1 命名：同一张图被多道题引用只存一份
 
 import { createHash } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { extname, isAbsolute, join, resolve } from 'node:path'
 
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 const ALLOWED_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'])
+
+const MIME: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.bmp': 'image/bmp'
+}
+
+/** v1.5.0：asset:// 响应要带正确的 Content-Type，否则部分格式（webp/bmp）不显示 */
+export function mimeOf(ext: string): string {
+  return MIME[ext.toLowerCase()] ?? 'application/octet-stream'
+}
+
+/**
+ * v1.5.0：`asset://` 后面的文件名必须严格是「40 位小写 hex + 白名单扩展名」。
+ * 这是路径穿越的唯一防线 —— 别放宽成任意字符串。
+ */
+export function isAssetName(name: string): boolean {
+  return /^[0-9a-f]{40}\.(png|jpg|jpeg|gif|webp|bmp)$/.test(name)
+}
+
+/**
+ * v1.5.0：把内存里的图片（粘贴 / 拖放拿到的字节）写进 assets 目录。
+ * 命名沿用内容 sha1 → 同一张图反复粘贴只存一份。
+ */
+export function saveImageBuffer(
+  bytes: Uint8Array,
+  ext: string,
+  assetsDir: string
+): { url: string; name: string } {
+  const e = (ext.startsWith('.') ? ext : '.' + ext).toLowerCase()
+  if (!ALLOWED_EXT.has(e)) throw new Error(`不支持的图片格式：${ext || '未知'}`)
+  if (!bytes || bytes.byteLength === 0) throw new Error('图片是空的')
+  if (bytes.byteLength > MAX_IMAGE_BYTES) {
+    const mb = (bytes.byteLength / 1024 / 1024).toFixed(1)
+    throw new Error(`图片超过 10MB（${mb}MB）`)
+  }
+  const sha1 = createHash('sha1').update(bytes).digest('hex')
+  const name = sha1 + e
+  const dest = join(assetsDir, name)
+  if (!existsSync(dest)) {
+    mkdirSync(assetsDir, { recursive: true })
+    writeFileSync(dest, bytes)
+  }
+  return { url: `asset://${name}`, name }
+}
 
 export interface AssetContext {
   /** userData/assets 绝对路径 */

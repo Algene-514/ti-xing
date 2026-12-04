@@ -137,6 +137,7 @@ try {
       hasPreview: typeof window.tixing.importPreview === 'function',
       hasCommit: typeof window.tixing.importCommit === 'function',
       hasLlm: typeof window.tixing.llmGenerate === 'function' && typeof window.tixing.llmKeyState === 'function',
+      hasAsset: typeof window.tixing.assetSave === 'function',
       importBtns: [...document.querySelectorAll('.list-actions button')].map(b => b.textContent.trim())
     })`)
   )
@@ -144,6 +145,7 @@ try {
   check(info.controls === 4, `顶栏 4 个控件（${info.controls}）`)
   check(info.hasPreview && info.hasCommit, '打包产物带 v1.3 导入 API（importPreview/importCommit）')
   check(info.hasLlm, '打包产物带 v1.4 AI API（llmGenerate/llmKeyState）')
+  check(info.hasAsset, '打包产物带 v1.5 图片 API（assetSave）')
   check(info.importBtns.some((t) => t.includes('导入 .md 文件')), '导入入口在')
   check(
     info.importBtns.some((t) => t.includes('AI 出题')) && info.importBtns.some((t) => t.includes('AI 设置')),

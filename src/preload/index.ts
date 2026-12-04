@@ -13,6 +13,7 @@ const api: TixingApi = {
   llmKeyState: () => ipcRenderer.invoke('llm:key-state'),
   llmSetKey: (key) => ipcRenderer.invoke('llm:set-key', key),
   llmGenerate: (filePath) => ipcRenderer.invoke('llm:generate', filePath),
+  assetSave: (bytes, ext) => ipcRenderer.invoke('asset:save', bytes, ext),
   tags: () => ipcRenderer.invoke('db:tags'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
