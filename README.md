@@ -194,21 +194,23 @@ scripts/      冒烟（25 条行为断言）、预编译包、图标、打包核
 ```bash
 npm run test:parse  # 28 条：Markdown 解析（frontmatter/分块/quiz 块）+ 纯文本口径 + 去重指纹
 npm run test:assets # 9 条：图片改写、10MB 上限、改写前后指纹一致
+npm run test:rich   # 10 条：图片 token 切分（只认 asset://、外链当文本、大写归一、恶意 HTML 当文本）
 npm run test:llm    # 17 条：模型输出清洗（围栏/寒暄/空题/超量）+ 请求层（mock 服务：超时/401/5xx 重试）
 npm run test:srs    # 16 条：公式、常量、8 连对序列、间隔截断
 npm run test:dnd    # 9 条：免打扰（重点跨午夜）
 npm run test:core   # 33 条：真实 SQLite 集成（调度/评分/日志/导入去重/标签/迁移 2→3→4/来源标记/设置范围）
-npm test            # 以上全部（112 条）
+npm test            # 以上全部（122 条）
 npm run bench:import  # 200 文件导入预算（草案要求 3 秒内出预览）
 
 node scripts/smoke-v11.mjs  # 25 条界面行为断言（需开发版窗口 + CDP）
 node scripts/smoke-v12.mjs  # 17 条：标签/搜索/快捷键/新建入口
 node scripts/smoke-v13.mjs  # 30 条：导入闭环（预览→提交→资产落盘→重复全跳过）
 node scripts/smoke-v14.mjs  # 25 条：AI 出题闭环（本地 mock 模型服务，不出网；含 Key 加密落库校验）
+node scripts/smoke-v15.mjs  # 18 条：图片闭环（协议读图 naturalWidth / 粘贴插图 / 白名单）；带 exe 参数可测打包版
 node scripts/verify-v13.mjs # 12 条：对打包产物核验（自动找最新 dist-v*，自己起绿色版）
 ```
 
-合计 112 条单元/集成断言 + 97 条界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
+合计 122 条单元/集成断言 + 115 条界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 18）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
 
 ## 用 AI 出题
 
