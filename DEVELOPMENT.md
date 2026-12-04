@@ -573,17 +573,17 @@ v1.3.0 已经把图片复制进 `userData/assets/<sha1>.<ext>` 并把引用改�
 ### 测试
 
 - `test/rich.test.ts` 10 条：切分、多图、外链不渲染、大写归一、恶意 HTML 当文本
-- `scripts/smoke-v15.mjs` **18 条**：真实 Electron + CDP，一条命令既测源码产物也测打包版（`node scripts/smoke-v15.mjs <tixing.exe>`）。覆盖 assetSave 返回格式、sha1 去重、协议读图（`naturalWidth` 是协议真正工作的唯一铁证）、四条非法地址 + 主进程拒绝日志计数、UI 粘贴插图、保存后详情页解码、复习弹窗解码、assets 落盘
+- `scripts/smoke-v15.mjs` **21 条**：真实 Electron + CDP，一条命令既测源码产物也测打包版（`node scripts/smoke-v15.mjs <tixing.exe>`）。覆盖 assetSave 返回格式、sha1 去重、协议读图（`naturalWidth` 是协议真正工作的唯一铁证）、**png/webp/jpg/bmp 四种格式都能显示**、四条非法地址 + 主进程拒绝日志计数、UI 粘贴插图、保存后详情页解码、复习弹窗解码、assets 落盘
 - `npm test` 从 112 条变 **122 条**（此前 `test:rich` 没串进 `test`，实际上是漏跑的）
 
 ### 验收
 
 - [x] `tsc --noEmit` 干净、`npm run build` 成功、`npm test` 122 条全绿
-- [x] smoke-v15 源码产物 18 条全绿
-- [x] smoke-v15 打包版 18 条全绿（绿色版复制到纯英文路径 `C:\tixing-v150-test` 跑，asar 内 `protocol.handle` 行为一致）
+- [x] smoke-v15 源码产物 21 条全绿
+- [x] smoke-v15 打包版 21 条全绿（绿色版复制到纯英文路径 `C:\tixing-v150-test` 跑，asar 内 `protocol.handle` 行为一致）
+- [x] webp / jpg / bmp 显示（webp/jpg 用 canvas 编码、bmp 手写文件头，`naturalWidth` 均为 4）
 - [ ] 真机：Windows 截图粘贴（脚本用的是构造的 `File`，真实剪贴板路径未验）
-- [ ] 真机：从资源管理器拖入 png
-- [ ] 真机：webp / bmp 显示（`mimeOf` 有映射，但没实际喂过这两种格式）
+- [ ] 真机：从资源管理器拖入 png（CDP 造不出真实文件拖放）
 
 ### 本轮踩的坑
 

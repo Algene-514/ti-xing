@@ -79,7 +79,7 @@ npm run dev
 
 ### 安装包
 
-从 [Releases](https://github.com/Algene-514/ti-xing/releases/latest) 下载 `tixing-setup-1.2.0.exe` 双击安装（建议安装在英文路径）。自行构建见下方「打包」。
+从 [Releases](https://github.com/Algene-514/ti-xing/releases/latest) 下载 `tixing-setup-1.5.0.exe` 双击安装（建议安装在英文路径）。自行构建见下方「打包」。
 
 ## 使用方式
 
@@ -206,11 +206,11 @@ node scripts/smoke-v11.mjs  # 25 条界面行为断言（需开发版窗口 + CD
 node scripts/smoke-v12.mjs  # 17 条：标签/搜索/快捷键/新建入口
 node scripts/smoke-v13.mjs  # 30 条：导入闭环（预览→提交→资产落盘→重复全跳过）
 node scripts/smoke-v14.mjs  # 25 条：AI 出题闭环（本地 mock 模型服务，不出网；含 Key 加密落库校验）
-node scripts/smoke-v15.mjs  # 18 条：图片闭环（协议读图 naturalWidth / 粘贴插图 / 白名单）；带 exe 参数可测打包版
+node scripts/smoke-v15.mjs  # 21 条：图片闭环（四种格式显示 / 协议读图 naturalWidth / 粘贴插图 / 白名单）；带 exe 参数可测打包版
 node scripts/verify-v13.mjs # 12 条：对打包产物核验（自动找最新 dist-v*，自己起绿色版）
 ```
 
-合计 122 条单元/集成断言 + 115 条界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 18）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
+合计 122 条单元/集成断言 + 118 条界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 21）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
 
 ## 用 AI 出题
 

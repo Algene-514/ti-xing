@@ -37,6 +37,33 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 console.log(packagedExe ? `测打包产物：${packagedExe}` : '测源码产物（out/）')
 
+/** 手写一张 24 位 BMP（Chromium 的 canvas 不会编码 bmp，只能自己拼头） */
+function makeBmp(w, h, rgb) {
+  const rowSize = Math.ceil((w * 3) / 4) * 4
+  const dataSize = rowSize * h
+  const buf = Buffer.alloc(54 + dataSize)
+  buf.write('BM', 0)
+  buf.writeUInt32LE(54 + dataSize, 2)
+  buf.writeUInt32LE(54, 10)
+  buf.writeUInt32LE(40, 14)
+  buf.writeInt32LE(w, 18)
+  buf.writeInt32LE(h, 22)
+  buf.writeUInt16LE(1, 26)
+  buf.writeUInt16LE(24, 28)
+  buf.writeUInt32LE(dataSize, 34)
+  buf.writeInt32LE(2835, 38)
+  buf.writeInt32LE(2835, 42)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const o = 54 + y * rowSize + x * 3
+      buf[o] = rgb.b
+      buf[o + 1] = rgb.g
+      buf[o + 2] = rgb.r
+    }
+  }
+  return buf
+}
+
 let passed = 0
 let failed = 0
 function check(cond, m) {
@@ -183,6 +210,43 @@ try {
   )
   check(imgOk.w === 4, `<img> 载入成功且 naturalWidth=4（实际 ${JSON.stringify(imgOk)}）`)
 
+  // ---------- 2b. 其他格式也要能显示（mimeOf 的映射不能只是摆设） ----------
+  const bmpB64 = makeBmp(4, 4, { r: 204, g: 0, b: 0 }).toString('base64')
+  const fmt = JSON.parse(
+    await evalInPage(`(async () => {
+      const out = {}
+      const dataUrlOf = (type) => {
+        const c = document.createElement('canvas'); c.width = 4; c.height = 4
+        const g = c.getContext('2d'); g.fillStyle = '#cc0000'; g.fillRect(0, 0, 4, 4)
+        return c.toDataURL(type)
+      }
+      const toBytes = (dataUrl) => {
+        const bin = atob(dataUrl.split(',')[1]); const b = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i)
+        return b
+      }
+      const load = (url) => new Promise((res) => {
+        const img = new Image()
+        img.onload = () => res(img.naturalWidth)
+        img.onerror = () => res(0)
+        img.src = url
+      })
+      for (const [ext, type] of [['webp', 'image/webp'], ['jpg', 'image/jpeg']]) {
+        const r = await window.tixing.assetSave(toBytes(dataUrlOf(type)), ext)
+        out[ext] = r.ok ? await load(r.data.url) : 'save-fail:' + r.error
+      }
+      const bin = atob(${JSON.stringify(bmpB64)})
+      const bytes = new Uint8Array(bin.length)
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+      const rb = await window.tixing.assetSave(bytes, 'bmp')
+      out.bmp = rb.ok ? await load(rb.data.url) : 'save-fail:' + rb.error
+      return JSON.stringify(out)
+    })()`)
+  )
+  check(fmt.webp === 4, `webp 能显示（naturalWidth=${fmt.webp}）`)
+  check(fmt.jpg === 4, `jpg 能显示（naturalWidth=${fmt.jpg}）`)
+  check(fmt.bmp === 4, `bmp 能显示（naturalWidth=${fmt.bmp}）`)
+
   // ---------- 3. 白名单 / 路径穿越被拒 ----------
   // CSP 不放行 fetch(asset:)，所以探针用 <img>：onerror 说明读不出来。
   // 但 onerror 分不清 400 和 404，因此再对比主进程日志里「请求被拒」的条数。
@@ -310,9 +374,10 @@ try {
   }
 
   // ---------- 7. 落盘核验 ----------
+  // png + webp + jpg + bmp 各一份；同一张 png 反复存过（去重），也只占一个文件
   const files = readdirSync(assetsDir)
-  check(files.length === 1, `userData/assets 里只有 1 个文件（实际 ${files.length}）`)
-  check(files[0] === saved.r.data.name, `文件名就是内容 sha1（${files[0]}）`)
+  check(files.length === 4, `userData/assets 里 4 个文件（实际 ${files.length}：${files.join(', ')}）`)
+  check(files.includes(saved.r.data.name), `png 文件名就是内容 sha1（${saved.r.data.name}）`)
 
   finish()
 } catch (e) {
