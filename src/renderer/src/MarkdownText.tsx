@@ -1,6 +1,7 @@
 import { createElement, type ReactNode } from 'react'
 import { tokenizeInline, type InlineToken } from '../../shared/mdInline'
 import { parseBlocks, type MdBlock, type MdAlign } from '../../shared/mdBlocks'
+import { highlightCode } from '../../shared/highlight'
 
 /**
  * v1.6.3 行内 Markdown → v1.8 完整块级 Markdown 渲染。
@@ -41,12 +42,24 @@ function renderBlock(b: MdBlock, i: number): ReactNode {
     return createElement('h' + level, { key: i }, inlineNodes(b.text, `h${i}`))
   }
   if (b.type === 'paragraph') return <p key={i}>{inlineNodes(b.text, `p${i}`)}</p>
-  if (b.type === 'code')
+  if (b.type === 'code') {
+    const tokens = highlightCode(b.text, b.lang)
     return (
-      <pre key={i} className="md-pre">
-        <code>{b.text}</code>
+      <pre key={i} className="md-pre" data-lang={b.lang || undefined}>
+        <code>
+          {tokens.map((t, k) =>
+            t.type === 'plain' ? (
+              <span key={k}>{t.text}</span>
+            ) : (
+              <span key={k} className={'tok-' + t.type}>
+                {t.text}
+              </span>
+            )
+          )}
+        </code>
       </pre>
     )
+  }
   if (b.type === 'list') {
     const items = b.items.map((it, k) => <li key={k}>{inlineNodes(it, `li${i}-${k}`)}</li>)
     return b.ordered ? (

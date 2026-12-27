@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { DuplicateQuestionError, Store } from './db'
 import { pickCandidates } from './scheduler'
 import { countImageRefs, isAssetName, mimeOf, rewriteImages, saveImageBuffer } from './assets'
-import { askQuestion, generateQuestions, type LlmConfig } from './llm'
+import { askQuestion, generateQuestions, gradeAnswer, type LlmConfig } from './llm'
 import { toView } from '../shared/derive'
 import { dndResumeAt, fmtHHMM, inDnd, parseHHMM } from '../shared/dnd'
 import { normalizeBaseUrl, normalizeSettings } from '../shared/settings'
@@ -173,6 +173,7 @@ async function bootstrap(): Promise<void> {
   await ensureV4Migration()
   await ensureV5Migration()
   await ensureV6Migration()
+  await ensureV7Migration()
   registerAssetProtocol()
   registerIpc()
   log('ipc registered')
@@ -413,6 +414,42 @@ async function ensureV6Migration(): Promise<void> {
       type: 'error',
       message: '归档功能升级失败',
       detail: `加列失败，数据库保持 user_version = 5。\n\n${msg}`,
+      buttons: ['好']
+    })
+  }
+}
+
+// ---------- v1.10：user_version 6 → 7（只加 short_answer 列；同样先备份） ----------
+
+async function ensureV7Migration(): Promise<void> {
+  if (!store) return
+  const version = store.getUserVersion()
+  if (version >= 7) return
+  if (version !== 6) {
+    log('unexpected user_version, skip v7 migration:', version)
+    return
+  }
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  const backupPath = join(app.getPath('userData'), `ti-xing-backup-v7-${stamp}.db`)
+  try {
+    await store.backup(backupPath)
+    log('v7 backup ok:', backupPath)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v7 migration aborted: backup failed', msg)
+    log('简答题功能本次不可用（数据库保持 v6），题库与复习不受影响')
+    return
+  }
+  try {
+    store.migrateToV7()
+    log('migrated to user_version = 7')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v7 migration failed', msg)
+    void dialog.showMessageBox({
+      type: 'error',
+      message: '简答题功能升级失败',
+      detail: `加列失败，数据库保持 user_version = 6。\n\n${msg}`,
       buttons: ['好']
     })
   }
@@ -759,7 +796,8 @@ function fireQuiz(manual: boolean): LaunchResult {
       status: v.status,
       daysOverdue: v.daysOverdue,
       isNew: q.n === 0,
-      overCap: cappedSet.has(q.id)
+      overCap: cappedSet.has(q.id),
+      shortAnswer: q.short_answer === 1
     }
   })
   const remind: LaunchResult['remind'] =
@@ -1198,6 +1236,25 @@ async function askModel(quizId: number, question: string): Promise<{ answer: str
   return askQuestion(cfg, { content: row.content, answer: row.answer, analysis: row.analysis ?? '' }, String(question ?? ''))
 }
 
+/**
+ * v1.10 简答题 AI 评分：题干/标准答案/解析按 id 从库里取（不信渲染层传来的上下文）。
+ * 标准答案为空时不评（否则模型只能瞎猜）；任何失败都不写库，自评由渲染层拿到结果后再调 rate。
+ */
+async function gradeModel(quizId: number, studentAnswer: string): Promise<Awaited<ReturnType<typeof gradeAnswer>>> {
+  if (!store) throw new Error('数据库未就绪')
+  const row = store.getRow(Number(quizId))
+  if (!row) throw new Error('这道题已经不在库里了')
+  if (!row.answer || !row.answer.trim()) throw new Error('这道题还没有标准答案，先补上答案再让 AI 打分')
+  const settings = store.getSettings()
+  const baseUrl = normalizeBaseUrl(settings.llmBaseUrl)
+  if (!baseUrl) throw new Error('还没有配置接口地址（主窗口 → AI 设置）')
+  const apiKey = readLlmKey()
+  if (!apiKey) throw new Error('还没有填 API Key（主窗口 → AI 设置）')
+  const cfg: LlmConfig = { baseUrl, apiKey, model: settings.llmModel || 'deepseek-chat', count: 1 }
+  log('llm grade: quiz', quizId, 'answer chars =', String(studentAnswer ?? '').length)
+  return gradeAnswer(cfg, { content: row.content, answer: row.answer, analysis: row.analysis ?? '' }, String(studentAnswer ?? ''))
+}
+
 /** 选一篇笔记 → 调模型 → 清洗 → 存进 pending 缓存，返回与导入完全同构的预览 */
 async function generatePreview(filePath: string): Promise<ImportPreview | null> {
   if (!store) throw new Error('数据库未就绪')
@@ -1375,6 +1432,10 @@ function registerIpc(): void {
   // v1.6 答疑：单问单答（上下文在 askModel 里按 id 从库里取，不带历史对话）
   ipcMain.handle('llm:ask', (_e, quizId: number, question: string) =>
     wrapAsync(() => askModel(Number(quizId), String(question ?? '')))
+  )
+  // v1.10 简答题 AI 打分（标准答案同样按 id 从库里取）
+  ipcMain.handle('llm:grade', (_e, quizId: number, answer: string) =>
+    wrapAsync(() => gradeModel(Number(quizId), String(answer ?? '')))
   )
   // v1.7 顽固题：「重新学习」= 当成新题重来，判定从这一刻重新数
   ipcMain.handle('db:reset-leech', (_e, id: number) =>

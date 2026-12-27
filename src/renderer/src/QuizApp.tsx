@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { QuizItem, Rating } from '../../shared/types'
+import type { GradeResult, QuizItem, Rating } from '../../shared/types'
 import { MarkdownText } from './MarkdownText'
 
 function dueText(it: QuizItem): string {
@@ -20,16 +20,25 @@ export default function QuizApp(): JSX.Element {
   const [askInput, setAskInput] = useState('')
   const [asking, setAsking] = useState(false)
   const [qa, setQa] = useState<{ q: string; a: string; err?: string }[]>([])
+  // v1.10 简答题：先写自己的答案 → AI 打分 → 按分数自动写入 1/2/3 自评
+  const [draft, setDraft] = useState('')
+  const [grading, setGrading] = useState(false)
+  const [grade, setGrade] = useState<GradeResult | null>(null)
+  const [gradeErr, setGradeErr] = useState<string | null>(null)
   const lock = useRef(false)
   const revealedRef = useRef(false)
   const idxRef = useRef(0)
   const itemsRef = useRef<QuizItem[] | null>(null)
   const canSnoozeRef = useRef(true)
+  const gradeRef = useRef<GradeResult | null>(null)
+  const draftRef = useRef('')
 
   revealedRef.current = revealed
   idxRef.current = idx
   itemsRef.current = items
   canSnoozeRef.current = canSnooze
+  gradeRef.current = grade
+  draftRef.current = draft
 
   useEffect(() => {
     void window.tixing.getBatch().then((r) => {
@@ -46,11 +55,15 @@ export default function QuizApp(): JSX.Element {
     })
   }, [])
 
-  // 切题就清空答疑（问答不进库，只活在这一题的这一屏）
+  // 切题就清空答疑与本轮简答输入/评分（都不进库，只活在这一题的这一屏）
   useEffect(() => {
     setQa([])
     setAskOpen(false)
     setAskInput('')
+    setDraft('')
+    setGrade(null)
+    setGradeErr(null)
+    setGrading(false)
   }, [idx])
 
 
@@ -74,6 +87,54 @@ export default function QuizApp(): JSX.Element {
       }
     } finally {
       lock.current = false
+    }
+  }
+
+  /** 切到下一题（AI 已自动自评后的「下一题」用；最后一题则关窗） */
+  function advance(): void {
+    const list = itemsRef.current
+    const i = idxRef.current
+    if (!list) return
+    if (i + 1 < list.length) {
+      setIdx(i + 1)
+      setRevealed(false)
+    } else {
+      void window.tixing.done()
+    }
+  }
+
+  /**
+   * v1.10 简答题：把作答发给 AI 打分 → 按分数自动写入 1/2/3 自评（不打乱当前屏）。
+   * 与手动作弊无关的硬规矩：失败不写任何库；成功后停在结果屏，让用户看得到分数/要点/标准答案，
+   * 再按空格或点「下一题」继续。
+   */
+  async function gradeAndRate(): Promise<void> {
+    const cur = itemsRef.current?.[idxRef.current]
+    if (!cur || lock.current || grading) return
+    const answer = draftRef.current.trim()
+    if (!answer) {
+      setGradeErr('先写下你的答案，再让 AI 打分')
+      return
+    }
+    lock.current = true
+    setGrading(true)
+    setGradeErr(null)
+    try {
+      const g = await window.tixing.llmGrade(cur.id, answer)
+      if (!g.ok) {
+        setGradeErr(g.error)
+        return
+      }
+      const rr = await window.tixing.rate(cur.id, g.data.rating)
+      if (!rr.ok) {
+        setGradeErr(rr.error)
+        return
+      }
+      setGrade(g.data)
+      setRevealed(true)
+    } finally {
+      lock.current = false
+      setGrading(false)
     }
   }
 
@@ -145,6 +206,14 @@ export default function QuizApp(): JSX.Element {
         }
         return
       }
+      // v1.10：AI 已按分数自动自评，结果屏只剩「下一题」一个动作
+      if (gradeRef.current) {
+        if (e.code === 'Space' || e.code === 'Enter') {
+          e.preventDefault()
+          advance()
+        }
+        return
+      }
       if (e.code === 'Digit1' || e.code === 'Numpad1') {
         e.preventDefault()
         void rate(1)
@@ -191,6 +260,39 @@ export default function QuizApp(): JSX.Element {
           <div className="q-text">
             <MarkdownText text={it.content} />
           </div>
+          {it.shortAnswer && (
+            <div className="short-answer">
+              <div className="label">你的答案</div>
+              <textarea
+                className="short-input"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="先写下你的答案，再让 AI 对照标准答案打分（Ctrl+Enter）"
+                disabled={grading}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    void gradeAndRate()
+                  }
+                }}
+              />
+              {gradeErr && <div className="grade-err">{gradeErr}</div>}
+              <div className="short-actions">
+                <button
+                  className="primary"
+                  onClick={() => void gradeAndRate()}
+                  disabled={grading || !draft.trim() || !askReady}
+                >
+                  {grading ? 'AI 评分中…' : 'AI 打分'}
+                </button>
+                <span className="short-hint">
+                  {askReady
+                    ? 'Ctrl+Enter 打分 · 按分数自动自评 1/2/3，仍会显示标准答案与点评'
+                    : '未配置 AI 接口/Key，暂时只能直接看答案（主窗口 → AI 设置）'}
+                </span>
+              </div>
+            </div>
+          )}
           <button className="reveal" onClick={() => setRevealed(true)}>
             显示答案 · 空格
           </button>
@@ -199,6 +301,32 @@ export default function QuizApp(): JSX.Element {
         <div className="quiz-body">
           {it.overCap && (
             <div className="cap-note">今日已复习 2 次 · 建议上限已到，可以继续巩固</div>
+          )}
+          {grade && (
+            <div className="grade-box">
+              <div className="grade-head">
+                <span className="grade-score">
+                  {grade.score.toFixed(1).replace(/\.0$/, '')}
+                  <small>/10</small>
+                </span>
+                <span className={'grade-verdict g' + grade.rating}>
+                  {grade.rating === 3 ? '答对' : grade.rating === 2 ? '模糊' : '不会'} · 已按分数自动自评 {grade.rating}
+                </span>
+              </div>
+              {grade.hits.length > 0 && (
+                <div className="grade-line">
+                  <span className="grade-k hit">命中</span>
+                  <span>{grade.hits.join('；')}</span>
+                </div>
+              )}
+              {grade.missing.length > 0 && (
+                <div className="grade-line">
+                  <span className="grade-k miss">遗漏</span>
+                  <span>{grade.missing.join('；')}</span>
+                </div>
+              )}
+              {grade.comment && <div className="grade-comment">{grade.comment}</div>}
+            </div>
           )}
           <div className="q-text small">
             <MarkdownText text={it.content} />
@@ -268,15 +396,23 @@ export default function QuizApp(): JSX.Element {
             </div>
           )}
           <div className="q-actions">
-            <button className="rate r1" onClick={() => void rate(1)}>
-              不会 1
-            </button>
-            <button className="rate r2" onClick={() => void rate(2)}>
-              模糊 2
-            </button>
-            <button className="rate r3" onClick={() => void rate(3)}>
-              答对 3
-            </button>
+            {grade ? (
+              <button className="next-btn" onClick={() => advance()}>
+                {idx + 1 < items.length ? '下一题 · 空格' : '完成 · 空格'}
+              </button>
+            ) : (
+              <>
+                <button className="rate r1" onClick={() => void rate(1)}>
+                  不会 1
+                </button>
+                <button className="rate r2" onClick={() => void rate(2)}>
+                  模糊 2
+                </button>
+                <button className="rate r3" onClick={() => void rate(3)}>
+                  答对 3
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

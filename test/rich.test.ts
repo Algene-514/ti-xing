@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { hasAssetImage, tokenizeRich } from '../src/shared/rich.ts'
 import { hasInlineFormat, tokenizeInline } from '../src/shared/mdInline.ts'
 import { parseBlocks } from '../src/shared/mdBlocks.ts'
+import { highlightCode, resolveLang } from '../src/shared/highlight.ts'
 
 let passed = 0
 function test(name: string, fn: () => void): void {
@@ -226,6 +227,105 @@ test('块级：公式 $...$ / $$...$$ 与 HTML 原样当文本，不被吞掉也
   assert.equal((b[0] as { text: string }).text.includes('$x^2$'), true)
   assert.equal((b[1] as { text: string }).text.includes('$$a*b*c$$'), true)
   assert.equal((b[2] as { text: string }).text, '<b>不是标签</b>')
+})
+
+// ---------- v1.10：围栏代码块语法高亮 ----------
+
+function tok(code: string, lang?: string): { type: string; text: string }[] {
+  return highlightCode(code, lang) as { type: string; text: string }[]
+}
+
+test('高亮：语言别名归一（py/c++/js/sh/sqlite…），不支持的语言返回 null', () => {
+  assert.equal(resolveLang('python'), 'python')
+  assert.equal(resolveLang('py'), 'python')
+  assert.equal(resolveLang('C++'), 'cpp')
+  assert.equal(resolveLang(' JS '), 'javascript')
+  assert.equal(resolveLang('sh'), 'bash')
+  assert.equal(resolveLang('sqlite'), 'sql')
+  assert.equal(resolveLang('ts'), 'typescript')
+  assert.equal(resolveLang('brainfuck'), null)
+  assert.equal(resolveLang(''), null)
+})
+
+test('高亮：所有语言的 token 拼接后必须与原文完全一致（不丢字符）', () => {
+  const samples: [string, string][] = [
+    ['python', 'def add(a, b):\n    # 注释\n    return a + b  # 行尾\nprint("结果", add(1, 2.5))'],
+    ['c', '#include <stdio.h>\nint main() {\n  /* 块注释 */\n  printf("hi %d\\n", 42);\n  return 0;\n}'],
+    ['cpp', 'template <typename T>\nclass Box { public: T v; }; // cpp'],
+    ['java', 'public class Main { public static void main(String[] a) { System.out.println("ok"); } }'],
+    ['javascript', 'const x = `模板 ${1 + 2}` // 注释\nfunction f() { return true }'],
+    ['typescript', 'interface User { name: string }\nconst u: User = { name: "a" }'],
+    ['go', 'package main\nfunc main() { fmt.Println("hi") }'],
+    ['rust', 'fn main() { let x: i32 = 5; println!("{}", x); }'],
+    ['sql', "SELECT * FROM users WHERE name = '张三' -- 注释\nAND age >= 18;"],
+    ['bash', '#!/bin/bash\nif [ -n "$HOME" ]; then\n  echo "hi ${USER}" # 注释\nfi'],
+    ['json', '{"name": "tixing", "count": 3, "ok": true, "list": [1, 2]}'],
+    ['python', "s = '''多行\n字符串'''\n"],
+    ['c', 'int x = 10; /* 未闭合注释'],
+    ['unknownlang', 'def not_highlighted(): pass']
+  ]
+  for (const [lang, code] of samples) {
+    const tokens = highlightCode(code, lang)
+    assert.equal(tokens.map((t) => t.text).join(''), code, `${lang} 拼接回原文`)
+    assert.ok(tokens.length > 0, `${lang} 不能返回空 token`)
+  }
+  assert.deepEqual(highlightCode('', 'python'), [])
+  assert.deepEqual(highlightCode('abc', ''), [{ type: 'plain', text: 'abc' }])
+  assert.deepEqual(highlightCode('def x(): pass', 'unknownlang'), [
+    { type: 'plain', text: 'def x(): pass' }
+  ])
+})
+
+test('高亮：Python 关键字 / 函数名 / 注释 / 字符串 / 数字 / 内置名', () => {
+  const tokens = tok('def add(a):\n    # 求和\n    return a + 1\nprint("hi")', 'python')
+  const byType = (type: string): string[] => tokens.filter((t) => t.type === type).map((t) => t.text)
+  assert.ok(byType('keyword').includes('def') && byType('keyword').includes('return'))
+  assert.deepEqual(byType('function'), ['add'])
+  assert.ok(byType('builtin').includes('print'))
+  assert.deepEqual(byType('comment'), ['# 求和'])
+  assert.ok(byType('string').includes('"hi"'))
+  assert.ok(byType('number').includes('1'))
+})
+
+test('高亮：C / C++ 预处理整行、块注释、关键字与数字', () => {
+  const c = tok('#include <stdio.h>\nint main() { /* hi */ return 0; }', 'c')
+  assert.equal(c.find((t) => t.type === 'preproc')?.text, '#include <stdio.h>')
+  assert.equal(c.find((t) => t.type === 'comment')?.text, '/* hi */')
+  assert.ok(c.some((t) => t.type === 'keyword' && t.text === 'int'))
+  assert.ok(c.some((t) => t.type === 'function' && t.text === 'main'))
+  assert.ok(c.some((t) => t.type === 'number' && t.text === '0'))
+  const cpp = tok('template <typename T> class Box {};', 'cpp')
+  const kws = cpp.filter((t) => t.type === 'keyword').map((t) => t.text)
+  assert.ok(kws.includes('template') && kws.includes('class'))
+})
+
+test('高亮：SQL 关键字不区分大小写、单引号字符串、-- 注释', () => {
+  const tokens = tok("select name from t where x = 'a' -- note", 'sql')
+  const kws = tokens.filter((t) => t.type === 'keyword').map((t) => t.text)
+  assert.ok(kws.includes('select') && kws.includes('from') && kws.includes('where'))
+  assert.ok(tokens.some((t) => t.type === 'string' && t.text === "'a'"))
+  assert.ok(tokens.some((t) => t.type === 'comment' && t.text === '-- note'))
+})
+
+test('高亮：Bash 的 $VAR / ${VAR} 与 JSON 的键名 property', () => {
+  const bash = tok('echo $USER && echo ${HOME} # "$HOME"', 'bash')
+  assert.ok(bash.some((t) => t.type === 'variable' && t.text === '${HOME}'))
+  assert.ok(bash.some((t) => t.type === 'variable' && t.text === '$USER'))
+  // 双引号里的 $USER 只是字符串内容，不单独标成变量
+  const quoted = tok('echo "hi $USER"', 'bash')
+  assert.ok(quoted.some((t) => t.type === 'string' && t.text === '"hi $USER"'))
+  assert.equal(quoted.some((t) => t.type === 'variable'), false)
+  const json = tok('{"name": "tixing", "ok": true, "n": 3}', 'json')
+  const props = json.filter((t) => t.type === 'property').map((t) => t.text)
+  assert.deepEqual(props, ['"name"', '"ok"', '"n"'])
+  assert.ok(json.some((t) => t.type === 'keyword' && t.text === 'true'))
+})
+
+test('高亮：代码里的 HTML/脚本标签只会变成纯文本 token（渲染层用 React 文本，不注入）', () => {
+  const tokens = tok('x = "<script>alert(1)</script>"', 'python')
+  const script = tokens.find((t) => t.text.includes('<script>'))
+  assert.ok(script, '原样留在 token 文本里')
+  assert.ok(['string', 'plain'].includes(script!.type), '只会标成字符串/纯文本，不会变成标签')
 })
 
 console.log(`\n全部 ${passed} 条断言通过`)

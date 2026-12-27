@@ -52,7 +52,8 @@ export function toView(q: QuestionRow, now: number): QuestionView {
     daysToDue: daysToDue(q, now),
     tags: [], // 由 Store 按需填充（toView 不碰数据库）
     leech: false, // 同上：顽固判定要查 review_log，由 Store 填充
-    archived: q.archived_at != null
+    archived: q.archived_at != null,
+    shortAnswer: q.short_answer === 1
   }
 }
 

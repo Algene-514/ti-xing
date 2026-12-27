@@ -10,20 +10,23 @@
 import {
   ASK_ANSWER_LIMIT,
   ASK_TEMPERATURE,
+  GRADE_TEMPERATURE,
   LLM_COUNT_DEFAULT,
   LLM_TEMPERATURE,
   LLM_TIMEOUT_MS,
   buildAskPrompt,
+  buildGradePrompt,
   buildPrompt,
   describeHttpError,
   extractJson,
   normalizeAnswer,
+  normalizeGradeReply,
   normalizeQuestions,
   truncateNote,
   truncateQuestion
 } from '../shared/llmParse.ts'
 import type { AskContext } from '../shared/llmParse.ts'
-import type { LlmQuestion } from '../shared/types.ts'
+import type { GradeResult, LlmQuestion } from '../shared/types.ts'
 
 export interface LlmConfig {
   baseUrl: string
@@ -158,4 +161,19 @@ export async function askQuestion(
   const prompt = buildAskPrompt(ctx, q)
   const reply = await completeChat(cfg, prompt, { temperature: ASK_TEMPERATURE, ...opts })
   return { answer: normalizeAnswer(reply, ASK_ANSWER_LIMIT) }
+}
+
+/**
+ * v1.10 简答题评分：把「题目 + 标准答案 + 解析 + 学生答案」发给模型，换回可信的 0–10 分结果。
+ * 与出题/答疑共用 completeChat；温度 0.2，尽量稳定；任何失败都不写库（自评由渲染层收到结果后再调 rate）。
+ */
+export async function gradeAnswer(
+  cfg: LlmConfig,
+  ctx: AskContext,
+  studentAnswer: string,
+  opts: RequestOptions = {}
+): Promise<GradeResult> {
+  const prompt = buildGradePrompt(ctx, studentAnswer)
+  const reply = await completeChat(cfg, prompt, { temperature: GRADE_TEMPERATURE, ...opts })
+  return normalizeGradeReply(reply)
 }

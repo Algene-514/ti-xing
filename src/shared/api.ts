@@ -1,5 +1,6 @@
 import type {
   FilterKey,
+  GradeResult,
   ImportCommitResult,
   ImportFile,
   ImportPreview,
@@ -54,6 +55,8 @@ export interface TixingApi {
   llmGenerate(filePath?: string): Promise<Res<ImportPreview | null>>
   /** v1.6：弹窗答案态答疑——单问单答，上下文由主进程按 id 从库里取（不带历史） */
   llmAsk(quizId: number, question: string): Promise<Res<{ answer: string }>>
+  /** v1.10：简答题 AI 打分（0–10 分 + 命中/遗漏 + 点评；上下文由主进程按 id 从库里取） */
+  llmGrade(quizId: number, answer: string): Promise<Res<GradeResult>>
   /** v1.7：顽固题「重新学习」——s/d 回初始值，判定从此刻重新计数 */
   resetLeech(id: number): Promise<Res<QuestionView | null>>
   /** v1.5.0：把图片字节落进 userData/assets，返回 asset:// 地址（题目表单粘贴/拖放用） */

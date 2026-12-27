@@ -26,6 +26,8 @@ export interface QuestionRow {
   leech_reset_at?: number | null
   /** v1.8（user_version 6）：归档时间；非空 = 已归档（不进题库、不参与调度、不弹窗） */
   archived_at?: number | null
+  /** v1.10（user_version 7）：简答题标记（1 = 简答题，复习时先写答案、可由 AI 打分） */
+  short_answer?: number | null
 }
 
 /** v1.4：题目来源 */
@@ -45,6 +47,8 @@ export interface QuestionView extends QuestionRow {
   leech: boolean
   /** v1.8 是否已归档 */
   archived?: boolean
+  /** v1.10 是否简答题 */
+  shortAnswer?: boolean
 }
 
 /** v1.2 标签（只包含至少关联一道题的标签） */
@@ -108,6 +112,22 @@ export interface QuizItem {
   isNew: boolean
   /** v1.8：这道题今天已复习满 MAX_PER_DAY 次（只提醒，不拦截） */
   overCap?: boolean
+  /** v1.10：简答题（先给作答框，可由 AI 打分并自动自评） */
+  shortAnswer?: boolean
+}
+
+/** v1.10：AI 对简答题作答的评分结果（不落库） */
+export interface GradeResult {
+  /** 0–10，可带一位小数 */
+  score: number
+  /** 由分数自动映射的自评档位（≥8 答对 3，≥4 模糊 2，其余不会 1） */
+  rating: Rating
+  /** 命中的关键要点（最多 4 条） */
+  hits: string[]
+  /** 遗漏或答错的关键要点（最多 4 条） */
+  missing: string[]
+  /** 一句话点评 */
+  comment: string
 }
 
 export type QuizEmptyReason = 'empty' | 'capped'
@@ -215,4 +235,6 @@ export interface QuestionInput {
   tags?: string[]
   /** v1.3：新题 D 初始值 1–10，缺省 5（之后由评分算法接管，不回溯） */
   difficulty?: number
+  /** v1.10：简答题标记（缺省 false） */
+  shortAnswer?: boolean
 }

@@ -18,7 +18,7 @@ import { masteryPercent } from '../../shared/srs'
 
 type Mode = 'view' | 'edit' | 'new'
 
-const EMPTY_FORM: QuestionInput = { content: '', answer: '', analysis: '' }
+const EMPTY_FORM: QuestionInput = { content: '', answer: '', analysis: '', shortAnswer: false }
 
 const FILTERS: { key: FilterKey; label: string }[] = [
   { key: 'all', label: '全部' },
@@ -219,7 +219,12 @@ export default function MainApp(): JSX.Element {
   function startEdit(): void {
     if (!selected) return
     setMode('edit')
-    setForm({ content: selected.content, answer: selected.answer, analysis: selected.analysis ?? '' })
+    setForm({
+      content: selected.content,
+      answer: selected.answer,
+      analysis: selected.analysis ?? '',
+      shortAnswer: selected.shortAnswer === true
+    })
     setTagText(selected.tags.join(', '))
   }
 
@@ -872,6 +877,11 @@ export default function MainApp(): JSX.Element {
                     顽固
                   </span>
                 )}
+                {selected.shortAnswer && (
+                  <span className="badge short" title="复习时先写作答，再由 AI 打分并自动自评">
+                    简答
+                  </span>
+                )}
                 <div className="grow" />
                 {selected.archived ? (
                   <button
@@ -1005,6 +1015,17 @@ export default function MainApp(): JSX.Element {
                 placeholder="可为空；可粘贴或拖入图片"
                 {...imageHandlers('analysis')}
               />
+              <h3>题型</h3>
+              <label className="form-check">
+                <input
+                  type="checkbox"
+                  checked={form.shortAnswer === true}
+                  onChange={(e) => setForm({ ...form, shortAnswer: e.target.checked })}
+                />
+                <span>
+                  简答题（复习时先输入答案，可用 AI 打分并自动自评 1/2/3）
+                </span>
+              </label>
               <h3>标签</h3>
               <input
                 className="tag-input"

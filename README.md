@@ -4,7 +4,7 @@
 
 > 到点锁屏，逼你答几道到期的题，答完立刻还你电脑。
 
-**当前版本 v1.9.0** · 2026-12-27 · Windows（便携绿色版 + NSIS 安装包）
+**当前版本 v1.10.0** · 2026-12-27 · Windows（便携绿色版 + NSIS 安装包）
 
 <p align="center">
   <img src="docs/screenshot-main.png" alt="主窗口：题库列表、题目详情与状态栏" width="100%" />
@@ -39,7 +39,8 @@
 | 数据 | 题库 / 复习日志 / 设置三张表；WAL 模式；备份与恢复走 SQLite 官方 API |
 | 标签与搜索 | 标签（逗号输入、列表前 3 折叠 +N、单选筛选）；LIKE 搜索题干 / 答案 / 解析 / 标签名，多词 AND；**按标签批量归档 / 批量删除** |
 | 归档 | 单题或按标签归档：归档后不进正常题库、不进统计、不参与调度也不弹窗；顶部「已归档」查看，随时取消归档（可批量） |
-| Markdown 渲染 | 题目 / 答案 / 解析 / 答疑回答支持标题、列表、加粗、斜体、行内代码、代码块、引用、分隔线、表格与本机图片；公式 `$…$` 仍按原文显示 |
+| Markdown 渲染 | 题目 / 答案 / 解析 / 答疑回答支持标题、列表、加粗、斜体、行内代码、代码块、引用、分隔线、表格与本机图片；围栏代码块按 `` ```语言 `` 语法高亮（Python / C / C++ / Java / JS / TS / Go / Rust / SQL / Bash / JSON）；公式 `$…$` 仍按原文显示 |
+| 简答题 AI 评分 | 新建/编辑时勾选「简答题」→ 复习弹窗先出现作答框 → 「AI 打分」（Ctrl+Enter）→ 0–10 分 + 命中/遗漏要点 + 一句话点评，按分数自动自评（≥8 答对 3，≥4 模糊 2，其余不会 1）；标准答案照常显示，作答与评分不落库 |
 | 正反馈（v1.9） | 每轮复习关窗后主窗口角落亮一行战报（本轮几题 / 答对 / 模糊 / 不会 / 几道题记得更牢了，8 秒自动消失）；每道题有**掌握度进度条**（按记忆强度 S 对数映射 0–100%，列表与详情同步显示，答对就往前涨） |
 | 导入 | `.md` / `.txt` 单文件或整个文件夹；frontmatter（标签/难度）；多题块切分；` ```quiz ` 围栏块；图片资产；导入预览与勾选；按题干纯文本去重 |
 | AI 出题 | 选一篇笔记 → 调你自己的 OpenAI 兼容接口（DeepSeek / 通义 / Kimi / **本地 Ollama**）出题 → **走导入预览勾选后才入库**，标签取自笔记 |
@@ -205,9 +206,9 @@ src/
 │            scheduler.ts  A 池到期题 + B 池新题 → 一批（顽固题默认不进、归档题不进）
 ├─ preload/   contextBridge → window.tixing
 ├─ renderer/  MainApp.tsx（主窗口）QuizApp.tsx（全屏弹窗）RichText.tsx MarkdownText.tsx styles.css
-└─ shared/    srs.ts / dnd.ts / derive.ts / md.ts / mdInline.ts / mdBlocks.ts / leech.ts / rich.ts（纯函数，可独立测试）
-test/         srs（17）+ dnd（9）+ rich（25）+ llm（25）+ core（44，真实 SQLite）
-scripts/      冒烟（189 条行为断言）、预编译包、图标、打包核验
+└─ shared/    srs.ts / dnd.ts / derive.ts / md.ts / mdInline.ts / mdBlocks.ts / highlight.ts / leech.ts / rich.ts（纯函数，可独立测试）
+test/         srs（17）+ dnd（9）+ rich（32）+ llm（31）+ core（46，真实 SQLite）
+scripts/      冒烟（229 条行为断言）、预编译包、图标、打包核验
 ```
 
 ## 测试
@@ -215,12 +216,12 @@ scripts/      冒烟（189 条行为断言）、预编译包、图标、打包�
 ```bash
 npm run test:parse  # 28 条：Markdown 解析（frontmatter/分块/quiz 块）+ 纯文本口径 + 去重指纹
 npm run test:assets # 9 条：图片改写、10MB 上限、改写前后指纹一致
-npm run test:rich   # 25 条：图片 token 切分 + 行内/块级 Markdown（粗体/斜体/代码/列表/表格/代码块，2*3 不误伤）
-npm run test:llm    # 25 条：模型输出清洗 + 请求层（mock：超时/401/5xx 重试）+ 答疑 prompt 与回答清洗
+npm run test:rich   # 32 条：图片 token + 行内/块级 Markdown + 代码块语法高亮（token 拼接必须等于原文）
+npm run test:llm    # 31 条：模型输出清洗 + 请求层（mock：超时/401/5xx 重试）+ 答疑 + 简答题评分 prompt/清洗/档位映射
 npm run test:srs    # 17 条：公式、常量、8 连对序列、间隔截断、掌握度进度条对数映射
 npm run test:dnd    # 9 条：免打扰（重点跨午夜）
-npm run test:core   # 44 条：真实 SQLite（调度/评分/日志/导入去重/标签/迁移 2→3→4→5→6/顽固题/归档/标签批量/设置范围）
-npm test            # 以上全部（157 条）
+npm run test:core   # 46 条：真实 SQLite（调度/评分/日志/导入去重/标签/迁移 2→3→4→5→6→7/顽固题/归档/标签批量/简答标记/设置范围）
+npm test            # 以上全部（172 条）
 npm run bench:import  # 200 文件导入预算（草案要求 3 秒内出预览）
 
 node scripts/smoke-v11.mjs  # 25 条界面行为断言（需开发版窗口 + CDP）
@@ -231,10 +232,11 @@ node scripts/smoke-v15.mjs  # 21 条：图片闭环（四种格式显示 / 协�
 node scripts/smoke-v16.mjs  # 23 条：弹窗答疑（入口显隐 / 问答 / 输入框里按 1 不跳题 / Markdown 渲染 / 500 不写库）
 node scripts/smoke-v18.mjs  # 32 条：Markdown 渲染 / 标签批量归档与删除 / 已归档视图 / 每日上限只提醒不拦截
 node scripts/smoke-v19.mjs  # 16 条：每轮复习战报 + 掌握度进度条（新题 0%、答对/模糊后 35%/29%）
+node scripts/smoke-v110.mjs # 40 条：简答题输入框 + AI 打分自动自评 + 失败不写库 + 代码块语法高亮
 node scripts/verify-v13.mjs # 12 条：对打包产物核验（自动找最新 dist-v*，自己起绿色版）
 ```
 
-合计 **157 条**单元/集成断言 + **189 条**界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 21 + v16 23 + v18 32 + v19 16）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
+合计 **172 条**单元/集成断言 + **229 条**界面冒烟断言（smoke-v11 25 + v12 17 + v13 30 + v14 25 + v15 21 + v16 23 + v18 32 + v19 16 + v110 40）。其中 `test:core` 通过 esbuild 打包后用 Electron 的 Node 运行（better-sqlite3 编译的是 Electron ABI）。
 
 ## 用 AI 出题
 
@@ -270,12 +272,13 @@ $env:TMP = '<项目>/tmp/nsis-tmp'; $env:TEMP = $env:TMP
 $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 ```
 
-产物：`dist-v190/tixing-setup-1.9.0.exe`（NSIS）与 `dist-v190/win-unpacked/`（绿色版，复制到英文路径可直接运行；放 `portable.txt` 即便携模式）。
+产物：`dist-v1100/tixing-setup-1.10.0.exe`（NSIS）与 `dist-v1100/win-unpacked/`（绿色版，复制到英文路径可直接运行；放 `portable.txt` 即便携模式）。
 
 ## 已知限制
 
 - **仅 Windows 验证过**；Linux/macOS 未测试。
-- **公式（KaTeX）仍是纯文本**（`$x^2$` 原样显示，不会被误渲染）；Markdown 排版（标题 / 粗体 / 列表 / 代码块 / 引用 / 表格）已在 v1.8.0 支持。
+- **公式（KaTeX）仍是纯文本**（`$x^2$` 原样显示，不会被误渲染）；Markdown 排版（标题 / 粗体 / 列表 / 代码块 / 引用 / 表格）已在 v1.8.0 支持，代码块语法高亮在 v1.10.0 支持。
+- **简答题 AI 评分**需要配置 AI 接口 + API Key，且题目要有标准答案；作答内容会发给模型（与 AI 出题、答疑走同一链路）。评分结果只用于当屏反馈并按档位自动自评，不保存学生答案与评分原文；模型可能误判，介意的话可以直接点「显示答案」手动 1/2/3 自评。
 - 外链图片（`![](https://…)`）**故意不加载**，按纯文本原样显示（"不联网"这条线由 CSP 兜底）。
 - 图片只增不删：删题不会删 `userData/assets` 里的文件（同一张图被多题引用，按 sha1 共享）。
 - **弹窗答疑不落库**：问过的问答只在当前这一屏，切题就清空；也不带历史上下文（每次只发题干+答案+解析+这一问）。
@@ -303,7 +306,8 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 | v1.7.0 | ✅ 已发布 | 顽固题（Leech）：移出常规批次 + 详情页「重新学习」+ 全顽固时放宽；迁移 4→5（`leech_reset_at`） |
 | v1.7.1 | ✅ 已发布 | 顽固判定用真实数据校准：改为「最近 6 次里 4 次不会且最近一次也不会」，中间夹「模糊」不再打断 |
 | v1.8.0 | ✅ 已发布 | 按标签批量删除/归档、归档视图与取消归档、单题归档；每日上限只提醒不拦截；题目/答案/解析 Markdown 渲染；迁移 5→6（`archived_at`） |
-| **v1.9.0** | ✅ 当前版本 | 正反馈：每轮复习战报（答对/模糊/不会/记得更牢了，8 秒自动消失）+ 每道题掌握度进度条（S 对数映射 0–100%，列表与详情同步，答对就涨） |
+| v1.9.0 | ✅ 已发布 | 正反馈：每轮复习战报（答对/模糊/不会/记得更牢了，8 秒自动消失）+ 每道题掌握度进度条（S 对数映射 0–100%，列表与详情同步，答对就涨） |
+| **v1.10.0** | ✅ 当前版本 | 简答题：编辑勾选「简答题」→ 复习弹窗先写作答 → AI 打分（0–10 分 + 命中/遗漏 + 点评）并按分数自动自评 1/2/3；围栏代码块按 ```lang 语法高亮；迁移 6→7（`short_answer`） |
 | v1.3.1 | 🧭 顺延 | KaTeX 公式（Markdown 基础渲染已在 v1.8.0 补齐） |
 
 **明确不做**（防止功能膨胀，写下来就不加了）：统计图表 / 遗忘曲线、云同步与多设备、富文本编辑器、主题皮肤、连续天数与成就系统——这是刷题 App 的性格，不是题醒的。

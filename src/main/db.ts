@@ -62,6 +62,8 @@ export class Store {
   private v5Ready: boolean
   /** user_version >= 6：archived_at 列可用（v1.8 归档） */
   private v6Ready: boolean
+  /** user_version >= 7：short_answer 列可用（v1.10 简答题 AI 评分） */
+  private v7Ready: boolean
 
   constructor(path: string) {
     this.path = path
@@ -75,6 +77,7 @@ export class Store {
     this.v4Ready = this.getUserVersion() >= 4
     this.v5Ready = this.getUserVersion() >= 5
     this.v6Ready = this.getUserVersion() >= 6
+    this.v7Ready = this.getUserVersion() >= 7
   }
 
   inner(): Database.Database {
@@ -263,6 +266,26 @@ export class Store {
   /** v6 是否可用 */
   isV6Ready(): boolean {
     return this.v6Ready
+  }
+
+  /**
+   * v6 → v7（v1.10）：只加一列 `short_answer`（简答题标记，0/1，默认 0）。
+   * 迁不出来时功能降级：所有题按非简答题处理，旧流程照常。
+   */
+  migrateToV7(): void {
+    const tx = this.db.transaction(() => {
+      if (!this.hasColumn('question', 'short_answer')) {
+        this.db.exec('ALTER TABLE question ADD COLUMN short_answer INTEGER NOT NULL DEFAULT 0')
+      }
+      this.db.pragma('user_version = 7')
+    })
+    tx()
+    this.v7Ready = true
+  }
+
+  /** v7 是否可用 */
+  isV7Ready(): boolean {
+    return this.v7Ready
   }
 
   // ---------- 设置 ----------
@@ -542,6 +565,10 @@ export class Store {
       extraCols.push('source')
       extraArgs.push('manual')
     }
+    if (this.v7Ready) {
+      extraCols.push('short_answer')
+      extraArgs.push(input.shortAnswer ? 1 : 0)
+    }
     const colSql = extraCols.length ? ', ' + extraCols.join(', ') : ''
     const valSql = extraArgs.length ? ', ' + extraArgs.map(() => '?').join(', ') : ''
     const tx = this.db.transaction(() => {
@@ -565,10 +592,12 @@ export class Store {
   update(id: number, input: QuestionInput, now: number): void {
     const content = input.content.trim()
     if (!content) throw new Error('题目不能为空')
-    const extra = this.v3Ready ? ', title_text = ?, content_hash = ?' : ''
+    let extra = this.v3Ready ? ', title_text = ?, content_hash = ?' : ''
+    if (this.v7Ready) extra += ', short_answer = ?'
     const tx = this.db.transaction(() => {
       const args: (string | number)[] = [content, input.answer.trim(), input.analysis.trim(), now]
       if (this.v3Ready) args.push(titleTextOf(content), contentHash(content))
+      if (this.v7Ready) args.push(input.shortAnswer ? 1 : 0)
       args.push(id)
       this.db
         .prepare(`UPDATE question SET content = ?, answer = ?, analysis = ?, updated_at = ?${extra} WHERE id = ?`)

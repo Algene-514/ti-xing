@@ -956,5 +956,56 @@ async function testAsync(name, fn) {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  // ===== v1.10：迁移 v7（short_answer 简答题标记）=====
+
+  test('v1.10 迁移：加 short_answer 列（默认 0），可重复调用，重开不回退', () => {
+    const { store, dir } = fresh()
+    const now = Date.now()
+    store.create({ content: 'v7 迁移前的老题', answer: '', analysis: '' }, now)
+    store.migrateToV2()
+    store.migrateToV3()
+    store.migrateToV4()
+    store.migrateToV5()
+    store.migrateToV6()
+    store.migrateToV7()
+    assert.equal(store.getUserVersion(), 7)
+    assert.equal(store.isV7Ready(), true)
+    const row = store.inner().prepare('SELECT short_answer FROM question WHERE content = ?').get('v7 迁移前的老题')
+    assert.equal(row.short_answer, 0, '老题默认不是简答题')
+
+    store.migrateToV7() // 幂等
+    assert.equal(store.getUserVersion(), 7)
+
+    store.close()
+    const reopened = new Store(join(dir, 't.db'))
+    assert.equal(reopened.getUserVersion(), 7, '重新打开不回退')
+    assert.equal(reopened.isV7Ready(), true)
+    reopened.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.10 简答题标记：新建/更新/视图/列表都保留 shortAnswer；缺省 false', () => {
+    const { store, dir } = freshV6()
+    store.migrateToV7()
+    const now = Date.now()
+    const a = store.create({ content: '简答题 A', answer: '标准答案', analysis: '', shortAnswer: true }, now)
+    const b = store.create({ content: '普通题 B', answer: '', analysis: '' }, now)
+    assert.equal(store.getRow(a).short_answer, 1)
+    assert.equal(store.getRow(b).short_answer, 0)
+    assert.equal(store.getView(a, now).shortAnswer, true)
+    assert.equal(store.getView(b, now).shortAnswer, false)
+    const listed = store.list('all', '', now)
+    assert.equal(listed.find((v) => v.id === a).shortAnswer, true)
+    assert.equal(listed.find((v) => v.id === b).shortAnswer, false)
+
+    store.update(a, { content: '简答题 A', answer: '标准答案', analysis: '', shortAnswer: false }, now + 1)
+    assert.equal(store.getRow(a).short_answer, 0, '可以取消简答标记')
+    store.update(a, { content: '简答题 A', answer: '标准答案', analysis: '', shortAnswer: true }, now + 2)
+    assert.equal(store.getRow(a).short_answer, 1, '可以重新勾选简答标记')
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
   console.log(`\n全部 ${passed} 条核心断言通过`)
 })()
