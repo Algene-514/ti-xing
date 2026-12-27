@@ -16,8 +16,9 @@ export type MdBlock =
   | { type: 'hr' }
   | { type: 'table'; header: string[]; rows: string[][]; align: MdAlign[] }
 
-const FENCE_OPEN = /^\s*```\s*([\w+-]*)\s*$/
-const FENCE_CLOSE = /^\s*```\s*$/
+// v1.10.1：围栏除了标准 ``` 与 ~~~，也兼容用户按 """ 写出的「类 Markdown」围栏
+const FENCE_OPEN = /^\s*(`{3,}|~{3,}|"{3,})\s*([\w+#.-]*)\s*$/
+const FENCE_CLOSE = /^\s*(`{3,}|~{3,}|"{3,})\s*$/
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/
 const HR = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/
 const QUOTE = /^\s*>\s?(.*)$/
@@ -87,10 +88,13 @@ export function parseBlocks(input: string): MdBlock[] {
     // 围栏代码块（未闭合就吃到文末，不丢内容）
     const fence = FENCE_OPEN.exec(line)
     if (fence) {
-      const lang = fence[1] || ''
+      const mark = fence[1][0]
+      const lang = fence[2] || ''
       const buf: string[] = []
       i++
-      while (i < lines.length && !FENCE_CLOSE.test(lines[i])) {
+      while (i < lines.length) {
+        const close = FENCE_CLOSE.exec(lines[i])
+        if (close && close[1][0] === mark) break
         buf.push(lines[i])
         i++
       }

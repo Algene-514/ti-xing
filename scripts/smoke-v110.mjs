@@ -201,6 +201,7 @@ try {
   )
   check(formDom.check && formDom.label.includes('简答题'), '新建表单有「简答题」勾选框')
 
+  // 同时带标准 ```python 与 v1.10.1 兼容的 """c 围栏
   const content = [
     '读下面代码，说明 `def` 的作用：',
     '',
@@ -208,7 +209,14 @@ try {
     'def add(a, b):',
     '    # 求和',
     '    return a + b',
-    '```'
+    '```',
+    '',
+    '"""c',
+    '#include <stdio.h>',
+    'int main(void){',
+    '    return 0;',
+    '}',
+    '"""'
   ].join(String.fromCharCode(10))
   const answer = '`def` 用来定义函数；add 接收两个参数并返回它们的和。'
   const analysis = '函数是 Python 的基本复用单位。'
@@ -234,6 +242,8 @@ try {
     await mainCdp.eval(`JSON.stringify({
       badge: document.querySelector('.detail-head .badge.short')?.textContent ?? '',
       codeLang: document.querySelector('.detail .md-pre')?.getAttribute('data-lang') ?? '',
+      codeLangs: [...document.querySelectorAll('.detail .md-pre')].map(e => e.getAttribute('data-lang')),
+      preCount: document.querySelectorAll('.detail .md-pre').length,
       kw: [...document.querySelectorAll('.detail .md-pre .tok-keyword')].map(e => e.textContent),
       fn: [...document.querySelectorAll('.detail .md-pre .tok-function')].map(e => e.textContent),
       comment: document.querySelector('.detail .md-pre .tok-comment')?.textContent ?? '',
@@ -242,6 +252,8 @@ try {
   )
   check(afterSave.badge === '简答', '保存后详情显示「简答」badge')
   check(afterSave.codeLang === 'python', `详情页代码块保留语言标签（${afterSave.codeLang}）`)
+  check(afterSave.preCount === 2 && afterSave.codeLangs.join(',') === 'python,c', `详情页渲染两个代码块（${afterSave.codeLangs.join(',')}）`)
+  check(afterSave.kw.includes('int') && afterSave.kw.includes('return'), `兼容 """c 围栏并高亮 C 关键字（${afterSave.kw.join(',')}）`)
   check(afterSave.kw.includes('def') && afterSave.kw.includes('return'), `Python 关键字高亮（${afterSave.kw.join(',')}）`)
   check(afterSave.fn.includes('add'), `函数名高亮（${afterSave.fn.join(',')}）`)
   check(afterSave.comment === '# 求和', '注释高亮')
@@ -292,7 +304,7 @@ try {
   check(quizInit.shortInput === true, '简答题题面出现作答输入框')
   check(quizInit.gradeBtnDisabled === true, '空答案时「AI 打分」置灰')
   check(quizInit.reveal === true, '仍保留「显示答案」入口')
-  check(quizInit.kw.includes('def'), `弹窗题面代码块也有高亮（${quizInit.kw.join(',')}）`)
+  check(quizInit.kw.includes('def') && quizInit.kw.includes('int'), `弹窗题面代码块也有高亮（${quizInit.kw.join(',')}）`)
 
   // 在输入框里按 1 不能触发评分跳题（输入框里的键交给输入框）
   await quizCdp.eval(`(() => {

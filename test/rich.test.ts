@@ -209,6 +209,23 @@ test('块级：围栏代码块原样保留（不解析里面的 ** 和 #）', ()
   assert.equal((b[0] as { text: string }).text, '# 不是标题\nprint("**x**")')
 })
 
+test('块级 v1.10.1：兼容 """ 与 ~~~ 围栏，且闭合符号需与开头一致', () => {
+  const b = parseBlocks('"""c\n#include <stdio.h>\nint main(void){ return 0; }\n"""')
+  assert.equal(b.length, 1)
+  assert.equal(b[0].type, 'code')
+  assert.equal((b[0] as { lang: string }).lang, 'c')
+  assert.equal((b[0] as { text: string }).text.includes('#include <stdio.h>'), true)
+  const tilde = parseBlocks('~~~sql\nSELECT 1;\n~~~')
+  assert.equal(tilde.length, 1)
+  assert.equal(tilde[0].type, 'code')
+  assert.equal((tilde[0] as { lang: string }).lang, 'sql')
+  // 开头 ``` 不会被 """ 提前闭合
+  const mixed = parseBlocks('```c\nprintf("hi");\n"""\n```')
+  assert.equal(mixed.length, 1)
+  assert.equal(mixed[0].type, 'code')
+  assert.equal((mixed[0] as { text: string }).text, 'printf("hi");\n"""')
+})
+
 test('块级：引用 / 分隔线 / 表格（带对齐）', () => {
   const b = parseBlocks('> 引用一\n> 引用二\n\n---\n\n| 名称 | 值 |\n| :--- | ---: |\n| 甲 | 1 |\n| 乙 | 2 |')
   assert.equal(b[0].type, 'quote')
