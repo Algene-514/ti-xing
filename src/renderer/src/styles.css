@@ -941,3 +941,197 @@ button.dnd-btn.on {
   font-size: 12px;
   color: #64748b;
 }
+
+/* ---------- v1.8：Markdown 渲染（题目 / 答案 / 解析 / 答疑） ---------- */
+
+.md {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p {
+  margin: 0.5em 0;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: 0.7em 0 0.35em;
+  line-height: 1.35;
+  color: #f1f5f9;
+  font-weight: 600;
+}
+
+.md h1 {
+  font-size: 1.5em;
+}
+
+.md h2 {
+  font-size: 1.3em;
+}
+
+.md h3 {
+  font-size: 1.15em;
+}
+
+.md h4,
+.md h5,
+.md h6 {
+  font-size: 1.05em;
+}
+
+.md ul,
+.md ol {
+  margin: 0.5em 0;
+  padding-left: 1.5em;
+}
+
+.md li {
+  margin: 0.2em 0;
+}
+
+.md blockquote {
+  margin: 0.5em 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.md hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 0.9em 0;
+}
+
+.md .md-pre {
+  margin: 0.6em 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-x: auto;
+  white-space: pre;
+  font-family: 'Cascadia Mono', Consolas, monospace;
+  font-size: 0.88em;
+  line-height: 1.55;
+}
+
+.md .md-link {
+  color: #93c5fd;
+}
+
+.md em {
+  font-style: italic;
+}
+
+.md del {
+  color: var(--muted);
+}
+
+.md-table-wrap {
+  overflow-x: auto;
+  margin: 0.6em 0;
+}
+
+.md table {
+  border-collapse: collapse;
+  font-size: 0.92em;
+}
+
+.md th,
+.md td {
+  border: 1px solid var(--line);
+  padding: 4px 10px;
+  text-align: left;
+}
+
+.md th {
+  background: var(--panel-2);
+  font-weight: 600;
+}
+
+/* 题目/答案/解析原有容器是 pre 风格，这里把内层 .md 的行距交给块元素 */
+.block > .md,
+.a-text > .md,
+.q-text > .md,
+.ask-a > .md {
+  white-space: normal;
+}
+
+.block {
+  white-space: normal;
+}
+
+.a-text,
+.q-text {
+  white-space: normal;
+}
+
+/* v1.8：每日上限提醒（只提醒不拦） */
+.cap-note {
+  font-size: 13px;
+  color: var(--warn);
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
+
+/* v1.8：归档 / 标签批量操作 */
+.chips {
+  align-items: center;
+}
+
+.archived-title {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.chip.archive-toggle {
+  margin-left: auto;
+}
+
+.tag-bulk {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 8px;
+}
+
+.tag-bulk-label {
+  flex: 1;
+  min-width: 80px;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag-bulk button {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.archived-note {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--muted);
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}

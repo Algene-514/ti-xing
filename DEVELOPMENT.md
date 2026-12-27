@@ -769,3 +769,62 @@ residual: 3,3,1,3,3,1,3,1
 - `test/core.test.cjs` 38 → **39 条**：新增一条用真实形状（`1,1,3,1,2,1` 与 `1,3,3,1,3,3`）的判定测试。
 - 拿用户真实库跑新口径：命中 `penalty`、`revenue` 两道，`residual` 不中 —— 与预期一致。
 
+## v1.8.0（用满一个月后的 5 条体验反馈，先做其中 4 条）
+
+来源：2026-12-27 用户实际体验反馈：
+1. 按标签批量删题（考完一科，整科标签一键清掉）
+2. 每日单题上限改成提醒、不再强制拦截
+3. 题目 / 答案 / 解析补 Markdown 渲染
+4. 正反馈功能（先出方案，等确认后再做）
+5. 归档题目（单题 + 按标签批量），归档案不进正常题库、不弹窗，可查看与取消归档
+
+### 迁移 5 → 6：`archived_at`
+
+- `ALTER TABLE question ADD COLUMN archived_at INTEGER`（NULL = 未归档，非空 = 归档时间戳）
+- 同样遵守既有规矩：主进程先备份（`ti-xing-backup-v6-<stamp>.db`），备份失败就中止迁移、功能降级为不可用，题库与复习照常；迁移幂等、可重开。
+- `Store` 的 `v6Ready` 用于降级保护：迁移没完成时，列表/统计/标签都按旧行为走，归档相关 API 抛可读错误。
+
+### 归档的语义边界
+
+- 归档**不是删除**：不删题、不删复习记录、不删标签关联，只打 `archived_at`，随时可以取消。
+- `list()` 增加 `archived` 参数：未归档视图 `archived_at IS NULL`，已归档视图 `archived_at IS NOT NULL`；已归档视图不做「今日/逾期」筛选（UI 里也不显示这两个 chip）。
+- 统计 `totals()`：`total / pending` 只算未归档题，`archived` 单独给；`StatusSnapshot.archived` 给「已归档 N」计数。
+- 标签列表 `getTags(archived)`：正常视图只统计未归档题的标签，归档视图单独统计。
+- 调度 `pickCandidates()`：先按 `archived_at == null` 过滤（用 JS 过滤而非 SQL，兼容迁移未完成的老 schema），归档题永远不进复习批次。
+- 去重（`content_hash` 唯一索引）仍覆盖归档题：已归档的题重新导入会被判重跳过 —— 想恢复就取消归档。
+
+### 按标签批量操作（IPC）
+
+| IPC | 行为 |
+|---|---|
+| `db:set-archived (id, archived)` | 单题归档 / 取消归档 |
+| `db:archive-by-tag (tag, archived?)` | 批量归档（`archived=false` 取消归档），返回改动题数；只动状态需要变化的题 |
+| `db:remove-by-tag (tag)` | 事务内物理删除该标签下全部题，`review_log` 与 `question_tag` 由 CASCADE 连带清掉，返回删除题数 |
+
+标签筛选选中后，列表上方出现批量操作条：「归档此标签 / 删除此标签」（在已归档视图里是「批量取消归档」），都带题数确认。
+
+### 每日上限：只提醒不拦截
+
+- 旧行为：单题当天答满 `MAX_PER_DAY = 2` 次后从候选中过滤掉，全到上限时 `reason='capped'`，界面弹「今日已达上限，明日继续」。
+- 新行为（v1.8）：
+  - `pickCandidates` 不再过滤已达上限的题；**未到上限的排前面**，同为未上限/已上限按 R 升序 —— 只要还有别的题，就不会先弹已达上限的。
+  - 返回值多一个 `cappedIds`（本批里已达上限的题 id）；`LaunchResult.remind = 'daily-cap'`（本批全是已达上限的题时），`QuizItem.overCap` 打标。
+  - 复习弹窗题面上出现一行 `.cap-note`：「今日已复习 2 次 · 建议上限已到，可以继续巩固」；主窗口点立即复习时 toast 给同样提醒；**不再阻止进入复习，也不弹「明日继续」**。
+- 兼容：`QuizEmptyReason` 仍保留 `'capped'` 字面量（旧类型与旧 IPC 消费者不用改），但调度器不再产出它。
+
+### Markdown 渲染
+
+- 新增 `src/shared/mdBlocks.ts`：块级解析器，返回 `heading / paragraph / code / list / quote / hr / table` token；支持围栏代码块、有序（保留起始编号）/无序列表、引用、分隔线、带对齐的 GFM 表格、缩进续行。
+- `src/shared/mdInline.ts`（原 v1.6.3 行内集）扩展为：`**加粗**`、`*斜体*`（严格边界规则，保护 `2*3`、`a*b`）、`` `代码` ``、`~~删除线~~`、链接只显示文字（`[文字](url)`、`[[笔记|别名]]`）、本机 `asset://` 图片。**外链图片仍是纯文本**（不联网红线不变）。
+- `MarkdownText.tsx` 渲染所有块与行内 token，全部 React 节点，**绝不 `dangerouslySetInnerHTML`**；HTML 原文按纯文本显示。
+- 接入点：主窗口详情（题目 / 答案 / 解析）与复习弹窗（题面、答案、解析）、答疑回答。CSS 新增 `.md*` 系列（标题层级、列表缩进、代码块等宽字体、引用左边线、表格边框与对齐、横向滚动）。
+- 公式 `$…$` / `$$…$$` 仍原样显示（v1.3.1 KaTeX 仍顺延），但不会被 Markdown 解析误吃。
+
+### 测试
+
+- `test/core.test.cjs` 39 → **44 条**：每日上限改为「仍进候选 + `cappedIds` 提醒」并加「未上限排前」；v6 迁移幂等/重开不回退；归档不进列表/统计/标签/调度并可取消；按标签批量归档/取消归档；按标签批量删除级联清复习记录。
+- `test/rich.test.ts` 17 → **25 条**：新增斜体边界、删除线/链接、`asset://` 图片 token 与防外链、块级标题/列表/代码块/引用/分隔线/表格、公式与 HTML 原文保留。
+- 新增 `scripts/smoke-v18.mjs` **32 条**：详情页 Markdown 渲染（标题/加粗/列表/代码块/表格/公式）、标签批量归档、已归档视图与取消归档、单题归档、标签批量删除、每日上限不拦截且弹窗显示提醒与 Markdown。
+- 回归：`npm test` **156 条**全绿；`smoke-v11` 25 + `smoke-v12` 17 + `smoke-v13` 30 + `smoke-v14` 25 + `smoke-v15` 21 + `smoke-v16` 23 + `smoke-v18` 32 = **173 条**界面断言全绿。
+- `smoke-v15.mjs` 一处选择器随 DOM 改动更新：`.detail pre.block` → `.detail .block`（详情块由 `<pre>` 改为 `<div>` 以承载 Markdown 块元素）。
+

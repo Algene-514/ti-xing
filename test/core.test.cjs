@@ -104,17 +104,34 @@ test('答"不会"：间隔被压到 6 小时内，S 减半，D 增加', () => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-test('每日上限：同一题当天答满 2 次后不再进候选，且原因为 capped', () => {
+test('每日上限（v1.8）：当天答满 2 次仍可进候选，只标记 cappedIds 提醒', () => {
   const { store, dir } = fresh()
   const now = Date.now()
   const id = mk(store, '每日上限')
   store.rate(id, 3, 0.85, now)
   store.rate(id, 3, 0.85, now)
-  // 强制到期，确认是被"当日次数"挡住而不是没到期
+  // 强制到期，确认它仍会弹出来（不再被"当日次数"拦死）
   store.inner().prepare('UPDATE question SET next_due = ? WHERE id = ?').run(now - HOUR, id)
   const r = pickCandidates(store.inner(), now, 5)
-  assert.equal(r.items.length, 0)
-  assert.equal(r.reason, 'capped')
+  assert.equal(r.items.length, 1, '到上限也要放它进来，只提醒不拦截')
+  assert.equal(r.reason, undefined, '不再返回 capped 空结果')
+  assert.deepEqual(r.cappedIds, [id], '标记为已到当日上限')
+  store.close()
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('每日上限（v1.8）：未到上限的题排在已达上限的题前面', () => {
+  const { store, dir } = fresh()
+  const now = Date.now()
+  const capped = mk(store, '已到上限')
+  store.rate(capped, 3, 0.85, now)
+  store.rate(capped, 3, 0.85, now)
+  const freshId = mk(store, '还没到上限')
+  store.rate(freshId, 3, 0.85, now)
+  store.inner().prepare('UPDATE question SET next_due = ? WHERE id IN (?, ?)').run(now - HOUR, capped, freshId)
+  const r = pickCandidates(store.inner(), now, 5)
+  assert.deepEqual(r.items.map((x) => x.id), [freshId, capped], '先做还没到上限的题')
+  assert.deepEqual(r.cappedIds, [capped])
   store.close()
   rmSync(dir, { recursive: true, force: true })
 })
@@ -825,6 +842,115 @@ async function testAsync(name, fn) {
     assert.equal(leech2.size, 2)
     const picked2 = pickCandidates(store.inner(), now, 5, leech2)
     assert.equal(picked2.items.length, 2, '全顽固时放宽，题还是要弹出来')
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  // ===== v1.8：归档（v6 迁移）/ 按标签批量归档与删除 =====
+
+  function freshV6() {
+    const r = freshV5()
+    r.store.migrateToV6()
+    return r
+  }
+
+  test('v1.8 迁移：加 archived_at 列（默认 NULL），可重复调用，重开不回退', () => {
+    const { store, dir } = fresh()
+    const now = Date.now()
+    store.create({ content: '归档迁移前的老题', answer: '', analysis: '' }, now)
+    store.migrateToV2()
+    store.migrateToV3()
+    store.migrateToV4()
+    store.migrateToV5()
+    store.migrateToV6()
+    assert.equal(store.getUserVersion(), 6)
+    assert.equal(store.isV6Ready(), true)
+
+    const row = store.inner().prepare('SELECT archived_at FROM question WHERE content = ?').get('归档迁移前的老题')
+    assert.equal(row.archived_at, null, '老题默认未归档')
+
+    store.migrateToV6() // 幂等
+    assert.equal(store.getUserVersion(), 6)
+
+    store.close()
+    const reopened = new Store(join(dir, 't.db'))
+    assert.equal(reopened.getUserVersion(), 6, '重新打开不回退')
+    assert.equal(reopened.isV6Ready(), true)
+    reopened.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.8 归档：不进正常题库、不进统计、不参与调度；可在归档列表查看并取消归档', () => {
+    const { store, dir } = freshV6()
+    const now = Date.now()
+    const a = store.create({ content: '要归档的题', answer: '', analysis: '', tags: ['已考完'] }, now)
+    const b = store.create({ content: '留下的题', answer: '', analysis: '' }, now)
+
+    store.setArchived(a, true, now)
+    assert.equal(store.getView(a, now).archived, true)
+    assert.equal(store.getView(a, now).status, '已归档', '归档题状态单独显示')
+    assert.deepEqual(store.list('all', '', now).map((v) => v.id), [b], '正常题库不再显示归档题')
+    assert.deepEqual(store.list('all', '', now, null, true).map((v) => v.id), [a], '已归档列表能看到')
+    assert.equal(store.totals(now).total, 1, '总题数只算未归档')
+    assert.equal(store.totals(now).archived, 1)
+    assert.deepEqual(store.getTags().map((t) => t.name), [], '正常标签列表不含归档题的标签')
+    assert.deepEqual(store.getTags(true).map((t) => t.name), ['已考完'], '归档视图的标签统计单独算')
+
+    // 调度：哪怕新题（n=0）也不能弹出来
+    const picked = pickCandidates(store.inner(), now, 5)
+    assert.deepEqual(picked.items.map((q) => q.id), [b], '归档题不参与复习调度')
+
+    // 取消归档 → 回到正常题库，新题重新可复习
+    store.setArchived(a, false, now + 1000)
+    assert.equal(store.list('all', '', now + 1000).length, 2)
+    assert.equal(store.totals(now + 1000).archived, 0)
+    const picked2 = pickCandidates(store.inner(), now + 1000, 5)
+    assert.equal(picked2.items.some((q) => q.id === a), true, '取消归档后恢复调度')
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.8 按标签批量归档 / 取消归档：只动未归档题，返回改动题数', () => {
+    const { store, dir } = freshV6()
+    const now = Date.now()
+    const a = store.create({ content: '高数 A', answer: '', analysis: '', tags: ['高数'] }, now)
+    const b = store.create({ content: '高数 B', answer: '', analysis: '', tags: ['高数', '重点'] }, now)
+    const c = store.create({ content: '英语 C', answer: '', analysis: '', tags: ['英语'] }, now)
+
+    const n = store.archiveByTag('高数', true, now)
+    assert.equal(n, 2, '批量归档 2 道高数题')
+    assert.deepEqual(store.list('all', '', now).map((v) => v.id), [c])
+    assert.deepEqual(store.list('all', '', now, null, true).map((v) => v.id).sort(), [a, b].sort())
+    assert.equal(store.archiveByTag('高数', true, now + 1), 0, '已归档的不会重复计')
+
+    const back = store.archiveByTag('高数', false, now + 2)
+    assert.equal(back, 2, '批量取消归档')
+    assert.equal(store.list('all', '', now + 2).length, 3)
+
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test('v1.8 按标签批量删除：题、复习记录、标签关联一起删，其他题不受影响', () => {
+    const { store, dir } = freshV6()
+    const now = Date.now()
+    const a = store.create({ content: '删 A', answer: '', analysis: '', tags: ['已考完'] }, now)
+    const b = store.create({ content: '删 B', answer: '', analysis: '', tags: ['已考完'] }, now)
+    const c = store.create({ content: '留 C', answer: '', analysis: '', tags: ['英语'] }, now)
+    store.rate(a, 3, 0.85, now)
+    store.rate(c, 3, 0.85, now)
+    const logsBefore = store.inner().prepare('SELECT COUNT(*) c FROM review_log').get().c
+
+    const n = store.removeByTag('已考完')
+    assert.equal(n, 2)
+    assert.equal(store.inner().prepare('SELECT COUNT(*) c FROM review_log').get().c, logsBefore - 1, '被删题的复习记录级联删除')
+    assert.deepEqual(store.list('all', '', now).map((v) => v.id), [c], '没打这个标签的题保留')
+    assert.equal(store.getView(a, now), null)
+    assert.equal(store.getView(b, now), null)
+    assert.equal(store.getTags().some((t) => t.name === '已考完'), false, '标签没有关联题后不再出现')
+    assert.equal(store.removeByTag('不存在'), 0)
 
     store.close()
     rmSync(dir, { recursive: true, force: true })

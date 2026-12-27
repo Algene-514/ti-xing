@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import type { QuizItem, Rating } from '../../shared/types'
-import { RichText } from './RichText'
 import { MarkdownText } from './MarkdownText'
 
 function dueText(it: QuizItem): string {
@@ -186,29 +185,35 @@ export default function QuizApp(): JSX.Element {
 
       {!revealed ? (
         <div className="quiz-body">
-          <pre className="q-text">
-            <RichText text={it.content} />
-          </pre>
+          {it.overCap && (
+            <div className="cap-note">今日已复习 2 次 · 建议上限已到，可以继续巩固</div>
+          )}
+          <div className="q-text">
+            <MarkdownText text={it.content} />
+          </div>
           <button className="reveal" onClick={() => setRevealed(true)}>
             显示答案 · 空格
           </button>
         </div>
       ) : (
         <div className="quiz-body">
-          <pre className="q-text small">
-            <RichText text={it.content} />
-          </pre>
+          {it.overCap && (
+            <div className="cap-note">今日已复习 2 次 · 建议上限已到，可以继续巩固</div>
+          )}
+          <div className="q-text small">
+            <MarkdownText text={it.content} />
+          </div>
           <div className="answer-box">
             <div className="label">答案</div>
-            <pre className="a-text">
-              <RichText text={it.answer || '（无答案）'} />
-            </pre>
+            <div className="a-text">
+              <MarkdownText text={it.answer || '（无答案）'} />
+            </div>
             {it.analysis && (
               <>
                 <div className="label">解析</div>
-                <pre className="a-text">
-                  <RichText text={it.analysis} />
-                </pre>
+                <div className="a-text">
+                  <MarkdownText text={it.analysis} />
+                </div>
               </>
             )}
           </div>

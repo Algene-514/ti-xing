@@ -18,6 +18,7 @@ export function startOfToday(now: number): number {
  *   未到期   其余
  */
 export function statusOf(q: QuestionRow, now: number): Status {
+  if (q.archived_at != null) return '已归档'
   if (q.n === 0) return '新题'
   if (q.next_due == null) return '今日到期'
   if (q.next_due < startOfToday(now)) return '已逾期'
@@ -50,7 +51,8 @@ export function toView(q: QuestionRow, now: number): QuestionView {
     daysOverdue: daysOverdue(q, now),
     daysToDue: daysToDue(q, now),
     tags: [], // 由 Store 按需填充（toView 不碰数据库）
-    leech: false // 同上：顽固判定要查 review_log，由 Store 填充
+    leech: false, // 同上：顽固判定要查 review_log，由 Store 填充
+    archived: q.archived_at != null
   }
 }
 
@@ -80,6 +82,7 @@ export function fmtDays(v: number): string {
 }
 
 export function fmtDueLabel(v: QuestionView): string {
+  if (v.status === '已归档') return '已归档'
   if (v.status === '新题') return '新题'
   if (v.status === '已逾期') return `已逾期 ${Math.max(1, Math.floor(v.daysOverdue))} 天`
   if (v.status === '今日到期') return '今日到期'

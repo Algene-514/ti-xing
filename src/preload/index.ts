@@ -2,11 +2,14 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { TixingApi } from '../shared/api'
 
 const api: TixingApi = {
-  list: (filter, q, tag) => ipcRenderer.invoke('db:list', filter, q, tag ?? null),
+  list: (filter, q, tag, archived) => ipcRenderer.invoke('db:list', filter, q, tag ?? null, archived === true),
   get: (id) => ipcRenderer.invoke('db:get', id),
   create: (input) => ipcRenderer.invoke('db:create', input),
   update: (id, input) => ipcRenderer.invoke('db:update', id, input),
   remove: (id) => ipcRenderer.invoke('db:remove', id),
+  archive: (id, archived) => ipcRenderer.invoke('db:set-archived', id, archived),
+  archiveByTag: (tag, archived) => ipcRenderer.invoke('db:archive-by-tag', tag, archived !== false),
+  removeByTag: (tag) => ipcRenderer.invoke('db:remove-by-tag', tag),
   importFiles: (files) => ipcRenderer.invoke('db:import', files),
   importPreview: (kind, paths) => ipcRenderer.invoke('import:preview', kind, paths),
   importCommit: (previewId, indices) => ipcRenderer.invoke('import:commit', previewId, indices),
@@ -16,7 +19,7 @@ const api: TixingApi = {
   llmAsk: (quizId, question) => ipcRenderer.invoke('llm:ask', quizId, question),
   assetSave: (bytes, ext) => ipcRenderer.invoke('asset:save', bytes, ext),
   resetLeech: (id) => ipcRenderer.invoke('db:reset-leech', id),
-  tags: () => ipcRenderer.invoke('db:tags'),
+  tags: (archived) => ipcRenderer.invoke('db:tags', archived === true),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
   status: () => ipcRenderer.invoke('app:status'),

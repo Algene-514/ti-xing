@@ -28,12 +28,18 @@ export type Res<T> = Ok<T> | Err
 
 /** preload 通过 contextBridge 暴露为 window.tixing */
 export interface TixingApi {
-  /** v1.2：tag 为单选标签筛选（null = 不筛） */
-  list(filter: FilterKey, q: string, tag?: string | null): Promise<Res<QuestionView[]>>
+  /** v1.2：tag 为单选标签筛选（null = 不筛）；v1.8 archived=true 查已归档题目 */
+  list(filter: FilterKey, q: string, tag?: string | null, archived?: boolean): Promise<Res<QuestionView[]>>
   get(id: number): Promise<Res<QuestionView | null>>
   create(input: QuestionInput): Promise<Res<number>>
   update(id: number, input: QuestionInput): Promise<Res<null>>
   remove(id: number): Promise<Res<null>>
+  /** v1.8：单题归档 / 取消归档 */
+  archive(id: number, archived: boolean): Promise<Res<null>>
+  /** v1.8：按标签批量归档（archived=false 为批量取消归档），返回题数 */
+  archiveByTag(tag: string, archived?: boolean): Promise<Res<number>>
+  /** v1.8：按标签批量删除，返回删除题数 */
+  removeByTag(tag: string): Promise<Res<number>>
   importFiles(files: ImportFile[]): Promise<Res<ImportResult>>
   /** v1.3.0：选文件/文件夹 → 主进程解析+判重 → 预览（取消返回 null）；paths 非空时跳过对话框 */
   importPreview(kind: 'files' | 'dir', paths?: string[]): Promise<Res<ImportPreview | null>>
@@ -51,8 +57,8 @@ export interface TixingApi {
   resetLeech(id: number): Promise<Res<QuestionView | null>>
   /** v1.5.0：把图片字节落进 userData/assets，返回 asset:// 地址（题目表单粘贴/拖放用） */
   assetSave(bytes: Uint8Array, ext: string): Promise<Res<{ url: string; name: string }>>
-  /** v1.2 标签列表（只含有关联题目的标签） */
-  tags(): Promise<Res<TagInfo[]>>
+  /** v1.2 标签列表（只含有关联题目的标签）；v1.8 archived=true 只统计已归档题 */
+  tags(archived?: boolean): Promise<Res<TagInfo[]>>
   getSettings(): Promise<Res<Settings>>
   setSettings(patch: Partial<Settings>): Promise<Res<Settings>>
   status(): Promise<Res<StatusSnapshot>>

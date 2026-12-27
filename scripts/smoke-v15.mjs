@@ -334,7 +334,7 @@ try {
       return JSON.stringify({
         count: imgs.length,
         widths: imgs.map((i) => i.naturalWidth),
-        preText: (document.querySelector('.detail pre.block')?.textContent ?? '').slice(0, 60)
+        preText: (document.querySelector('.detail .block')?.textContent ?? '').slice(0, 60)
       })
     })()`)
   )

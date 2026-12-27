@@ -171,6 +171,7 @@ async function bootstrap(): Promise<void> {
   await ensureV3Migration()
   await ensureV4Migration()
   await ensureV5Migration()
+  await ensureV6Migration()
   registerAssetProtocol()
   registerIpc()
   log('ipc registered')
@@ -375,6 +376,42 @@ async function ensureV5Migration(): Promise<void> {
       type: 'error',
       message: '顽固题功能升级失败',
       detail: `加列失败，数据库保持 user_version = 4。\n\n${msg}`,
+      buttons: ['好']
+    })
+  }
+}
+
+// ---------- v1.8：user_version 5 → 6（只加 archived_at 列；同样先备份） ----------
+
+async function ensureV6Migration(): Promise<void> {
+  if (!store) return
+  const version = store.getUserVersion()
+  if (version >= 6) return
+  if (version !== 5) {
+    log('unexpected user_version, skip v6 migration:', version)
+    return
+  }
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+  const backupPath = join(app.getPath('userData'), `ti-xing-backup-v6-${stamp}.db`)
+  try {
+    await store.backup(backupPath)
+    log('v6 backup ok:', backupPath)
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v6 migration aborted: backup failed', msg)
+    log('归档功能本次不可用（数据库保持 v5），题库与复习不受影响')
+    return
+  }
+  try {
+    store.migrateToV6()
+    log('migrated to user_version = 6')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    log('v6 migration failed', msg)
+    void dialog.showMessageBox({
+      type: 'error',
+      message: '归档功能升级失败',
+      detail: `加列失败，数据库保持 user_version = 5。\n\n${msg}`,
       buttons: ['好']
     })
   }
@@ -646,6 +683,7 @@ function fireQuiz(manual: boolean): LaunchResult {
     return { ok: false, reason: picked.reason ?? 'empty' }
   }
 
+  const cappedSet = new Set(picked.cappedIds)
   pendingBatch = picked.items.map((q) => {
     const v = toView(q, now)
     return {
@@ -655,16 +693,19 @@ function fireQuiz(manual: boolean): LaunchResult {
       analysis: q.analysis,
       status: v.status,
       daysOverdue: v.daysOverdue,
-      isNew: q.n === 0
+      isNew: q.n === 0,
+      overCap: cappedSet.has(q.id)
     }
   })
+  const remind: LaunchResult['remind'] =
+    pendingBatch.length > 0 && pendingBatch.every((it) => it.overCap) ? 'daily-cap' : undefined
 
   if (manual) {
     openQuizWindow()
   } else {
     showPreNudge(pendingBatch.length)
   }
-  return { ok: true, count: pendingBatch.length }
+  return { ok: true, count: pendingBatch.length, remind }
 }
 
 function feedbackEmpty(reason?: QuizEmptyReason): void {
@@ -1185,8 +1226,8 @@ function errorCode(e: unknown): string {
 }
 
 function registerIpc(): void {
-  ipcMain.handle('db:list', (_e, filter: FilterKey, q: string, tag?: string | null) =>
-    wrap(() => store!.list(filter ?? 'all', q ?? '', Date.now(), tag ?? null))
+  ipcMain.handle('db:list', (_e, filter: FilterKey, q: string, tag?: string | null, archived?: boolean) =>
+    wrap(() => store!.list(filter ?? 'all', q ?? '', Date.now(), tag ?? null, archived === true))
   )
   ipcMain.handle('db:get', (_e, id: number) => wrap(() => store!.getView(id, Date.now())))
   ipcMain.handle('db:create', (_e, input: QuestionInput) => wrap(() => store!.create(input, Date.now())))
@@ -1200,6 +1241,28 @@ function registerIpc(): void {
     wrap(() => {
       store!.remove(id)
       return null
+    })
+  )
+  // v1.8 归档 / 按标签批量操作
+  ipcMain.handle('db:set-archived', (_e, id: number, archived: boolean) =>
+    wrap(() => {
+      store!.setArchived(Number(id), archived === true, Date.now())
+      log('question archived:', id, archived === true)
+      return null
+    })
+  )
+  ipcMain.handle('db:archive-by-tag', (_e, tag: string, archived: boolean) =>
+    wrap(() => {
+      const n = store!.archiveByTag(String(tag ?? ''), archived !== false, Date.now())
+      log('archive by tag:', tag, archived !== false, 'count', n)
+      return n
+    })
+  )
+  ipcMain.handle('db:remove-by-tag', (_e, tag: string) =>
+    wrap(() => {
+      const n = store!.removeByTag(String(tag ?? ''))
+      log('remove by tag:', tag, 'count', n)
+      return n
     })
   )
   ipcMain.handle('db:import', (_e, files: ImportFile[]) => wrap(() => store!.importFiles(files ?? [], Date.now())))
@@ -1253,7 +1316,7 @@ function registerIpc(): void {
       return store!.getView(Number(id), Date.now())
     })
   )
-  ipcMain.handle('db:tags', () => wrap(() => store!.getTags()))
+  ipcMain.handle('db:tags', (_e, archived?: boolean) => wrap(() => store!.getTags(archived === true)))
 
   ipcMain.handle('settings:get', () => wrap(() => store!.getSettings()))
   ipcMain.handle('settings:set', (_e, patch: Partial<Settings>) =>
@@ -1304,7 +1367,8 @@ function registerIpc(): void {
         nextFireInMin: Math.max(0, Math.round((nextFireAt - now) / 60_000)),
         enabled: s.enabled,
         dnd,
-        dndResumeText: dnd ? fmtHHMM(s.dndEnd) : ''
+        dndResumeText: dnd ? fmtHHMM(s.dndEnd) : '',
+        archived: totals.archived
       }
     })
   )

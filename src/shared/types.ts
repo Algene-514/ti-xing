@@ -1,6 +1,6 @@
 export type Rating = 1 | 2 | 3
 
-export type Status = '新题' | '已逾期' | '今日到期' | '未到期'
+export type Status = '新题' | '已逾期' | '今日到期' | '未到期' | '已归档'
 
 export type FilterKey = 'all' | 'today' | 'overdue'
 
@@ -24,6 +24,8 @@ export interface QuestionRow {
   source?: QuestionSource | null
   /** v1.7（user_version 5）：「重新学习」的时间点；这之前的自评不计入顽固判定 */
   leech_reset_at?: number | null
+  /** v1.8（user_version 6）：归档时间；非空 = 已归档（不进题库、不参与调度、不弹窗） */
+  archived_at?: number | null
 }
 
 /** v1.4：题目来源 */
@@ -41,6 +43,8 @@ export interface QuestionView extends QuestionRow {
   tags: string[]
   /** v1.7 顽固题：最近连续多次「不会」，默认不进复习批次 */
   leech: boolean
+  /** v1.8 是否已归档 */
+  archived?: boolean
 }
 
 /** v1.2 标签（只包含至少关联一道题的标签） */
@@ -84,6 +88,8 @@ export interface StatusSnapshot {
   dnd: boolean
   /** 免打扰结束时的时间文本，如 "08:00"；非 DND 时为空串 */
   dndResumeText: string
+  /** v1.8 已归档题数 */
+  archived: number
 }
 
 /** 稍后（v1.1.1）：当日第 4 次起无效 */
@@ -100,6 +106,8 @@ export interface QuizItem {
   status: Status
   daysOverdue: number
   isNew: boolean
+  /** v1.8：这道题今天已复习满 MAX_PER_DAY 次（只提醒，不拦截） */
+  overCap?: boolean
 }
 
 export type QuizEmptyReason = 'empty' | 'capped'
@@ -108,6 +116,8 @@ export interface LaunchResult {
   ok: boolean
   reason?: QuizEmptyReason
   count?: number
+  /** v1.8：本批全是已达当日建议上限的题（仅提醒） */
+  remind?: 'daily-cap'
 }
 
 export interface ImportFile {

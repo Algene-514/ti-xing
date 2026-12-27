@@ -7,6 +7,8 @@ const DAY = 86_400_000
 export interface Picked {
   items: QuestionRow[]
   reason?: QuizEmptyReason
+  /** v1.8：已达单题当日建议上限（MAX_PER_DAY）的题 id —— 只提醒，不再拦截 */
+  cappedIds: number[]
 }
 
 function startOfToday(now: number): number {
@@ -23,6 +25,11 @@ function startOfToday(now: number): number {
  *
  * v1.7：`leech` 里的顽固题默认不进 A 池（它们每次到期都来抢名额，却从不被学会）。
  * 但如果**手上的题全是顽固题**，就把它们放回来 —— 宁可按低效复习，也不能让弹窗说"没有题目"。
+ *
+ * v1.8：
+ *   - 已归档题（archived_at 非空）完全不参与调度。
+ *   - 单题当日达到 MAX_PER_DAY 次**不再硬拦截**：仍可进候选，只是排在未到上限的题之后，
+ *     并通过 cappedIds 告诉上层"该提醒了"。只要还有别的题可做，就不会先弹已达上限的题。
  */
 export function pickCandidates(db: Database.Database, now: number, k: number, leech: Set<number> = new Set()): Picked {
   const today0 = startOfToday(now)
@@ -37,23 +44,29 @@ export function pickCandidates(db: Database.Database, now: number, k: number, le
     .all(today0) as { qid: number; c: number }[]
   const cnt = new Map<number, number>(cntRows.map((r) => [r.qid, r.c]))
   const c = (id: number): number => cnt.get(id) ?? 0
+  const overCap = (q: QuestionRow): boolean => c(q.id) >= MAX_PER_DAY
 
   // A 池：到期旧题。next_due 必须非空，否则 SQL 比较恒为 false，题会静默消失
-  const allDue = db
-    .prepare('SELECT * FROM question WHERE n > 0 AND next_due IS NOT NULL AND next_due <= ?')
-    .all(now) as QuestionRow[]
+  const allDue = (
+    db
+      .prepare('SELECT * FROM question WHERE n > 0 AND next_due IS NOT NULL AND next_due <= ?')
+      .all(now) as QuestionRow[]
+  ).filter((q) => q.archived_at == null)
 
-  const dueOk = allDue.filter((q) => c(q.id) < MAX_PER_DAY)
-  const dueCapped = allDue.length > 0 && dueOk.length === 0
+  // 未到当日上限的排前面；同为未上限/已上限时按 R 升序（逾期最久的在前）
+  const dueSorted = [...allDue].sort((x, y) => {
+    const ox = overCap(x) ? 1 : 0
+    const oy = overCap(y) ? 1 : 0
+    if (ox !== oy) return ox - oy
+    return rOf(x, now) - rOf(y, now)
+  })
+  const overdueRows = dueSorted.filter((q) => !leech.has(q.id))
+  const leechRows = dueSorted.filter((q) => leech.has(q.id))
 
-  const overdueRows = dueOk.filter((q) => !leech.has(q.id))
-  const leechRows = dueOk.filter((q) => leech.has(q.id))
-  overdueRows.sort((x, y) => rOf(x, now) - rOf(y, now))
-  leechRows.sort((x, y) => rOf(x, now) - rOf(y, now))
-
-  const allNew = db.prepare('SELECT * FROM question WHERE n = 0 ORDER BY id ASC').all() as QuestionRow[]
-  const newRows = allNew.filter((q) => c(q.id) < MAX_PER_DAY)
-  const newCapped = allNew.length > 0 && newRows.length === 0
+  const allNew = (
+    db.prepare('SELECT * FROM question WHERE n = 0 ORDER BY id ASC').all() as QuestionRow[]
+  ).filter((q) => q.archived_at == null)
+  const newRows = [...allNew].sort((x, y) => (overCap(x) ? 1 : 0) - (overCap(y) ? 1 : 0))
 
   // 顽固题全被过滤掉时放宽（否则会出现"一道题都没有"的假空窗）
   const poolA = overdueRows.length > 0 ? overdueRows : leechRows
@@ -63,11 +76,10 @@ export function pickCandidates(db: Database.Database, now: number, k: number, le
   const takeB = newRows.slice(0, Math.min(quota, k - takeA.length))
 
   const items = takeA.concat(takeB)
-  if (items.length > 0) return { items }
+  const cappedIds = items.filter(overCap).map((q) => q.id)
+  if (items.length > 0) return { items, cappedIds }
 
-  // 0 候选要区分两种原因（否则用户会以为数据丢了）
-  if (dueCapped || newCapped) return { items: [], reason: 'capped' }
-  return { items: [], reason: 'empty' }
+  return { items: [], reason: 'empty', cappedIds: [] }
 }
 
 function rOf(q: QuestionRow, now: number): number {

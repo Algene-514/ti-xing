@@ -60,6 +60,8 @@ export class Store {
   private v4Ready: boolean
   /** user_version >= 5：leech_reset_at 列可用（v1.7 顽固题） */
   private v5Ready: boolean
+  /** user_version >= 6：archived_at 列可用（v1.8 归档） */
+  private v6Ready: boolean
 
   constructor(path: string) {
     this.path = path
@@ -72,6 +74,7 @@ export class Store {
     this.v3Ready = this.getUserVersion() >= 3
     this.v4Ready = this.getUserVersion() >= 4
     this.v5Ready = this.getUserVersion() >= 5
+    this.v6Ready = this.getUserVersion() >= 6
   }
 
   inner(): Database.Database {
@@ -241,6 +244,27 @@ export class Store {
     return this.v5Ready
   }
 
+  /**
+   * v5 → v6（v1.8）：只加一列 `archived_at`（归档时间）。
+   * 非空 = 已归档：不进正常题库、不参与调度、不弹窗，可在「已归档的题目」里查看/取消归档。
+   * 备份失败时主进程不会调用本方法，功能降级但题库照常可用。
+   */
+  migrateToV6(): void {
+    const tx = this.db.transaction(() => {
+      if (!this.hasColumn('question', 'archived_at')) {
+        this.db.exec('ALTER TABLE question ADD COLUMN archived_at INTEGER')
+      }
+      this.db.pragma('user_version = 6')
+    })
+    tx()
+    this.v6Ready = true
+  }
+
+  /** v6 是否可用 */
+  isV6Ready(): boolean {
+    return this.v6Ready
+  }
+
   // ---------- 设置 ----------
 
   getSettings(): Settings {
@@ -319,13 +343,21 @@ export class Store {
 
   // ---------- 标签（v1.2） ----------
 
-  /** 全部标签（只含至少关联一道题的，避免筛选下拉出现空标签） */
-  getTags(): TagInfo[] {
+  /**
+   * 全部标签（只含至少关联一道题的，避免筛选下拉出现空标签）。
+   * v1.8：默认只统计未归档题；archived = true 时只统计已归档题（归档视图的标签筛选）。
+   */
+  getTags(archived = false): TagInfo[] {
     if (!this.v2Ready) return []
+    if (archived && !this.v6Ready) return []
+    const where = this.v6Ready ? `WHERE q.archived_at IS ${archived ? 'NOT NULL' : 'NULL'}` : ''
+    const join = this.v6Ready ? 'JOIN question q ON q.id = qt.question_id' : ''
     return this.db
       .prepare(
         `SELECT t.id AS id, t.name AS name, COUNT(qt.question_id) AS count
            FROM tag t JOIN question_tag qt ON qt.tag_id = t.id
+           ${join}
+           ${where}
           GROUP BY t.id
           ORDER BY t.name COLLATE NOCASE`
       )
@@ -440,14 +472,27 @@ export class Store {
 
   // ---------- 列表（v1.2：LIKE 搜索 + 标签筛选，SQL 过滤后内存按 R 排序） ----------
 
-  list(filter: 'all' | 'today' | 'overdue', q: string, now: number, tag?: string | null): QuestionView[] {
+  list(
+    filter: 'all' | 'today' | 'overdue',
+    q: string,
+    now: number,
+    tag?: string | null,
+    archived = false
+  ): QuestionView[] {
     const where: string[] = []
     const params: (string | number)[] = []
 
-    if (filter === 'today') {
+    // v1.8：归档题与正常题库彻底分开（迁移未完成时全部按未归档处理）
+    if (this.v6Ready) {
+      where.push(archived ? 'archived_at IS NOT NULL' : 'archived_at IS NULL')
+    } else if (archived) {
+      return []
+    }
+
+    if (!archived && filter === 'today') {
       where.push('n > 0 AND next_due IS NOT NULL AND next_due <= ?')
       params.push(now)
-    } else if (filter === 'overdue') {
+    } else if (!archived && filter === 'overdue') {
       where.push('n > 0 AND next_due IS NOT NULL AND next_due < ?')
       params.push(startOfToday(now))
     }
@@ -543,6 +588,52 @@ export class Store {
     this.db.prepare('DELETE FROM question WHERE id = ?').run(id)
   }
 
+  // ---------- v1.8 归档 / 按标签批量操作 ----------
+
+  /** 单题归档 / 取消归档。归档只是打时间戳，不删任何数据，随时可取消 */
+  setArchived(id: number, archived: boolean, now: number): void {
+    if (!this.v6Ready) throw new Error('数据库还没有升级到 v6，先重启应用完成迁移')
+    const q = this.getRow(id)
+    if (!q) throw new Error('题目不存在')
+    this.db
+      .prepare('UPDATE question SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archived ? now : null, now, id)
+  }
+
+  /** 按标签批量归档（archived=false 则批量取消归档），返回改动题数 */
+  archiveByTag(tag: string, archived: boolean, now: number): number {
+    if (!this.v6Ready) throw new Error('数据库还没有升级到 v6，先重启应用完成迁移')
+    const info = this.db
+      .prepare(
+        `UPDATE question
+            SET archived_at = ?, updated_at = ?
+          WHERE archived_at IS ${archived ? 'NULL' : 'NOT NULL'}
+            AND id IN (
+              SELECT qt.question_id FROM question_tag qt JOIN tag t ON t.id = qt.tag_id
+               WHERE t.name = ? COLLATE NOCASE
+            )`
+      )
+      .run(archived ? now : null, now, tag)
+    return Number(info.changes)
+  }
+
+  /** 按标签批量物理删除（含复习记录与标签关联，事务内一次删完），返回删除题数 */
+  removeByTag(tag: string): number {
+    const tx = this.db.transaction(() => {
+      const info = this.db
+        .prepare(
+          `DELETE FROM question
+            WHERE id IN (
+              SELECT qt.question_id FROM question_tag qt JOIN tag t ON t.id = qt.tag_id
+               WHERE t.name = ? COLLATE NOCASE
+            )`
+        )
+        .run(tag)
+      return Number(info.changes)
+    })
+    return tx()
+  }
+
   // ---------- 复习 ----------
 
   /** 一次自评：更新 question + 写 review_log（同一事务） */
@@ -597,14 +688,19 @@ export class Store {
 
   // ---------- 统计口径 ----------
 
-  totals(now: number): { total: number; pending: number } {
-    const total = (this.db.prepare('SELECT COUNT(*) c FROM question').get() as { c: number }).c
+  totals(now: number): { total: number; pending: number; archived: number } {
+    // v1.8：total / pending 只统计未归档题；archived 单独给出（已归档视图的计数）
+    const active = this.v6Ready ? 'archived_at IS NULL' : '1 = 1'
+    const total = (this.db.prepare(`SELECT COUNT(*) c FROM question WHERE ${active}`).get() as { c: number }).c
     const pending = (
-      this.db.prepare('SELECT COUNT(*) c FROM question WHERE n > 0 AND next_due IS NOT NULL AND next_due <= ?').get(now) as {
-        c: number
-      }
+      this.db
+        .prepare(`SELECT COUNT(*) c FROM question WHERE n > 0 AND next_due IS NOT NULL AND next_due <= ? AND ${active}`)
+        .get(now) as { c: number }
     ).c
-    return { total, pending }
+    const archived = this.v6Ready
+      ? (this.db.prepare('SELECT COUNT(*) c FROM question WHERE archived_at IS NOT NULL').get() as { c: number }).c
+      : 0
+    return { total, pending, archived }
   }
 
   // ---------- 导入 ----------

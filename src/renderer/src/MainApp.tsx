@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ClipboardEvent as RClipboardEvent, DragEvent as RDragEvent } from 'react'
-import { RichText } from './RichText'
+import { MarkdownText } from './MarkdownText'
 import type {
   FilterKey,
   ImportPreview,
@@ -52,6 +52,8 @@ export default function MainApp(): JSX.Element {
   const [filter, setFilter] = useState<FilterKey>('all')
   /** v1.2 单选标签筛选；null = 不筛 */
   const [tagFilter, setTagFilter] = useState<string | null>(null)
+  /** v1.8 是否正在看「已归档的题目」 */
+  const [archivedView, setArchivedView] = useState(false)
   const [tags, setTags] = useState<TagInfo[]>([])
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [mode, setMode] = useState<Mode>('view')
@@ -92,16 +94,16 @@ export default function MainApp(): JSX.Element {
 
   const refresh = useCallback(async () => {
     const [listRes, statusRes, settingsRes, tagsRes] = await Promise.all([
-      window.tixing.list(filter, query, tagFilter),
+      window.tixing.list(archivedView ? 'all' : filter, query, tagFilter, archivedView),
       window.tixing.status(),
       window.tixing.getSettings(),
-      window.tixing.tags()
+      window.tixing.tags(archivedView)
     ])
     if (listRes.ok) setRows(listRes.data)
     if (statusRes.ok) setSnap(statusRes.data)
     if (settingsRes.ok) setSettings(settingsRes.data)
     if (tagsRes.ok) setTags(tagsRes.data)
-  }, [filter, query, tagFilter])
+  }, [filter, query, tagFilter, archivedView])
 
   useEffect(() => {
     void refresh()
@@ -121,9 +123,9 @@ export default function MainApp(): JSX.Element {
     setRetentionDraft(String(Math.round(settings.retention * 100)))
   }, [settings?.intervalMin, settings?.retention])
 
-  // 正在筛的标签被删光（只剩 0 道题）时自动退出筛选，否则会永远筛不到
+  // 正在筛的标签被删光/全部归档（标签列表里不再有它）时自动退出筛选，否则会永远筛不到
   useEffect(() => {
-    if (tagFilter && tags.length > 0 && !tags.some((t) => t.name === tagFilter)) {
+    if (tagFilter && !tags.some((t) => t.name === tagFilter)) {
       setTagFilter(null)
     }
   }, [tagFilter, tags])
@@ -189,6 +191,7 @@ export default function MainApp(): JSX.Element {
   }
 
   function startNew(): void {
+    if (archivedView) setArchivedView(false)
     setMode('new')
     setSelectedId(null)
     setForm(EMPTY_FORM)
@@ -253,6 +256,88 @@ export default function MainApp(): JSX.Element {
     setToast('已删除')
   }
 
+  /** v1.8：单题归档 / 取消归档 */
+  async function setSelectedArchived(archived: boolean): Promise<void> {
+    if (!selected) return
+    const r = await window.tixing.archive(selected.id, archived)
+    if (!r.ok) {
+      setToast(r.error)
+      return
+    }
+    setSelectedId(null)
+    setMode('view')
+    await refresh()
+    setToast(archived ? '已归档，可在「已归档」里查看或取消归档' : '已取消归档，题目回到正常题库')
+  }
+
+  /** v1.8：按标签批量归档（当前标签） */
+  async function archiveByTag(): Promise<void> {
+    if (!tagFilter) return
+    const count = tags.find((t) => t.name === tagFilter)?.count ?? 0
+    if (count === 0) {
+      setToast('这个标签下没有题目')
+      return
+    }
+    const ok = window.confirm(
+      `归档标签「${tagFilter}」下的全部 ${count} 道题？\n\n归档后不再显示在正常题库，也不会再弹窗复习；可在「已归档」里随时查看和取消归档。`
+    )
+    if (!ok) return
+    const r = await window.tixing.archiveByTag(tagFilter)
+    if (!r.ok) {
+      setToast(r.error)
+      return
+    }
+    setSelectedId(null)
+    setMode('view')
+    await refresh()
+    setToast(`已归档 ${r.data} 道题`)
+  }
+
+  /** v1.8：按标签批量取消归档（当前标签，归档视图用） */
+  async function unarchiveByTag(): Promise<void> {
+    if (!tagFilter) return
+    const count = tags.find((t) => t.name === tagFilter)?.count ?? 0
+    if (count === 0) {
+      setToast('这个标签下没有题目')
+      return
+    }
+    const ok = window.confirm(`取消归档标签「${tagFilter}」下的全部 ${count} 道题？\n\n它们会回到正常题库并恢复复习安排。`)
+    if (!ok) return
+    const r = await window.tixing.archiveByTag(tagFilter, false)
+    if (!r.ok) {
+      setToast(r.error)
+      return
+    }
+    setSelectedId(null)
+    setMode('view')
+    await refresh()
+    setToast(`已取消归档 ${r.data} 道题`)
+  }
+
+  /** v1.8：按标签批量删除（当前标签） */
+  async function removeByTag(): Promise<void> {
+    if (!tagFilter) return
+    const count = tags.find((t) => t.name === tagFilter)?.count ?? 0
+    if (count === 0) {
+      setToast('这个标签下没有题目')
+      return
+    }
+    const ok = window.confirm(
+      `删除标签「${tagFilter}」下的全部 ${count} 道题？\n\n该题的所有复习记录会一并删除，且不能恢复。`
+    )
+    if (!ok) return
+    const r = await window.tixing.removeByTag(tagFilter)
+    if (!r.ok) {
+      setToast(r.error)
+      return
+    }
+    setSelectedId(null)
+    setMode('view')
+    setTagFilter(null)
+    await refresh()
+    setToast(`已删除 ${r.data} 道题`)
+  }
+
   /** v1.7 顽固题：当成新题重来（s/d 回初始值，判定从此刻重新数） */
   async function relearn(): Promise<void> {
     if (!selected) return
@@ -279,7 +364,11 @@ export default function MainApp(): JSX.Element {
       setToast(r.data.reason === 'capped' ? '今日已达上限，明日继续' : '暂无到期题目')
       return
     }
-    setToast(`弹窗已打开（${r.data.count} 题）`)
+    setToast(
+      r.data.remind === 'daily-cap'
+        ? `今日已到建议上限（每题 2 次），可继续复习（${r.data.count} 题）`
+        : `弹窗已打开（${r.data.count} 题）`
+    )
   }
 
   /**
@@ -479,8 +568,16 @@ export default function MainApp(): JSX.Element {
     }
   }
 
-  const emptyHint =
-    snap?.total === 0 ? '题库还是空的，点「+ 新建题目」录一道' : query ? '没有匹配的题目' : '这个筛选下没有题目'
+  const emptyHint = archivedView
+    ? query
+      ? '没有匹配的已归档题目'
+      : '还没有已归档的题目'
+    : snap?.total === 0
+      ? '题库还是空的，点「+ 新建题目」录一道'
+      : query
+        ? '没有匹配的题目'
+        : '这个筛选下没有题目'
+  const tagCount = tagFilter ? (tags.find((t) => t.name === tagFilter)?.count ?? 0) : 0
 
   return (
     <div className="app">
@@ -607,15 +704,33 @@ export default function MainApp(): JSX.Element {
             onChange={(e) => setQueryInput(e.target.value)}
           />
           <div className="chips">
-            {FILTERS.map((f) => (
-              <button
-                key={f.key}
-                className={'chip' + (filter === f.key ? ' active' : '')}
-                onClick={() => setFilter(f.key)}
-              >
-                {f.label}
-              </button>
-            ))}
+            {archivedView ? (
+              <span className="archived-title">已归档的题目</span>
+            ) : (
+              FILTERS.map((f) => (
+                <button
+                  key={f.key}
+                  className={'chip' + (filter === f.key ? ' active' : '')}
+                  onClick={() => setFilter(f.key)}
+                >
+                  {f.label}
+                </button>
+              ))
+            )}
+            <div className="grow" />
+            <button
+              className={'chip archive-toggle' + (archivedView ? ' active' : '')}
+              onClick={() => {
+                setArchivedView((v) => !v)
+                setSelectedId(null)
+                setMode('view')
+                setFilter('all')
+                setTagFilter(null)
+              }}
+              title="已归档的题目不显示在正常题库、也不会弹窗复习"
+            >
+              {archivedView ? '返回题库' : `已归档${snap ? ` ${snap.archived}` : ''}`}
+            </button>
           </div>
 
           {tags.length > 0 && (
@@ -623,7 +738,7 @@ export default function MainApp(): JSX.Element {
               className="tag-filter"
               value={tagFilter ?? ''}
               onChange={(e) => setTagFilter(e.target.value || null)}
-              title="按标签筛选（单选）"
+              title={archivedView ? '按标签筛选已归档题目' : '按标签筛选（单选）'}
             >
               <option value="">全部标签</option>
               {tags.map((t) => (
@@ -632,6 +747,28 @@ export default function MainApp(): JSX.Element {
                 </option>
               ))}
             </select>
+          )}
+
+          {tagFilter && (
+            <div className="tag-bulk">
+              <span className="tag-bulk-label">
+                「{tagFilter}」{tagCount} 道
+              </span>
+              {archivedView ? (
+                <button className="ghost" onClick={() => void unarchiveByTag()}>
+                  批量取消归档
+                </button>
+              ) : (
+                <>
+                  <button className="ghost" onClick={() => void archiveByTag()}>
+                    归档此标签
+                  </button>
+                  <button className="ghost danger" onClick={() => void removeByTag()}>
+                    删除此标签
+                  </button>
+                </>
+              )}
+            </div>
           )}
 
           <div className="rows">
@@ -672,33 +809,35 @@ export default function MainApp(): JSX.Element {
             ))}
           </div>
 
-          <div className="list-actions">
-            <button
-              className="ghost"
-              onClick={startNew}
-              disabled={mode !== 'view' || busy}
-              title={mode !== 'view' ? '先保存或取消当前编辑' : '新建题目（Ctrl+N）'}
-            >
-              + 新建
-            </button>
-            <button className="ghost" onClick={() => void openPreview('files')} disabled={busy}>
-              导入 .md 文件
-            </button>
-            <button className="ghost" onClick={() => void openPreview('dir')} disabled={busy}>
-              导入文件夹
-            </button>
-            <button
-              className="ghost"
-              onClick={() => void runAiGenerate()}
-              disabled={busy}
-              title="用 AI 从一篇笔记生成题目草稿（勾选后才入库）"
-            >
-              AI 出题…
-            </button>
-            <button className="ghost" onClick={() => void openLlmSettings()} disabled={busy} title="配置接口地址与 API Key">
-              AI 设置
-            </button>
-          </div>
+          {!archivedView && (
+            <div className="list-actions">
+              <button
+                className="ghost"
+                onClick={startNew}
+                disabled={mode !== 'view' || busy}
+                title={mode !== 'view' ? '先保存或取消当前编辑' : '新建题目（Ctrl+N）'}
+              >
+                + 新建
+              </button>
+              <button className="ghost" onClick={() => void openPreview('files')} disabled={busy}>
+                导入 .md 文件
+              </button>
+              <button className="ghost" onClick={() => void openPreview('dir')} disabled={busy}>
+                导入文件夹
+              </button>
+              <button
+                className="ghost"
+                onClick={() => void runAiGenerate()}
+                disabled={busy}
+                title="用 AI 从一篇笔记生成题目草稿（勾选后才入库）"
+              >
+                AI 出题…
+              </button>
+              <button className="ghost" onClick={() => void openLlmSettings()} disabled={busy} title="配置接口地址与 API Key">
+                AI 设置
+              </button>
+            </div>
+          )}
         </aside>
 
         <section className="detail">
@@ -712,10 +851,29 @@ export default function MainApp(): JSX.Element {
                   </span>
                 )}
                 <div className="grow" />
-                {selected.leech && (
-                  <button className="ghost" onClick={() => void relearn()} title="当作新题重来，判定立刻清零">
-                    重新学习
+                {selected.archived ? (
+                  <button
+                    className="ghost"
+                    onClick={() => void setSelectedArchived(false)}
+                    title="取消归档，题目回到正常题库并恢复复习安排"
+                  >
+                    取消归档
                   </button>
+                ) : (
+                  <>
+                    {selected.leech && (
+                      <button className="ghost" onClick={() => void relearn()} title="当作新题重来，判定立刻清零">
+                        重新学习
+                      </button>
+                    )}
+                    <button
+                      className="ghost"
+                      onClick={() => void setSelectedArchived(true)}
+                      title="归档后不再显示在正常题库，也不会再弹出复习"
+                    >
+                      归档
+                    </button>
+                  </>
                 )}
                 <button className="ghost" onClick={startEdit}>
                   编辑
@@ -724,24 +882,30 @@ export default function MainApp(): JSX.Element {
                   删除
                 </button>
               </div>
-              {selected.leech && (
+              {selected.archived && (
+                <div className="archived-note">
+                  这道题已归档：不会出现在正常题库，也不会再弹窗复习。复习惯性和记录都保留着，
+                  点「取消归档」随时可以回到题库。
+                </div>
+              )}
+              {selected.leech && !selected.archived && (
                 <div className="leech-note">
                   这道题最近连续几次都被评为「不会」。它暂时不进常规复习，直到你点「重新学习」——
                   不是放弃它，是别让它挤掉其它该复习的题。
                 </div>
               )}
               <h3>题目</h3>
-              <pre className="block">
-                <RichText text={selected.content} />
-              </pre>
+              <div className="block">
+                <MarkdownText text={selected.content} />
+              </div>
               <h3>答案</h3>
-              <pre className="block">
-                <RichText text={selected.answer || '（空）'} />
-              </pre>
+              <div className="block">
+                <MarkdownText text={selected.answer || '（空）'} />
+              </div>
               <h3>解析</h3>
-              <pre className="block">
-                <RichText text={selected.analysis || '（无）'} />
-              </pre>
+              <div className="block">
+                <MarkdownText text={selected.analysis || '（无）'} />
+              </div>
               {selected.tags.length > 0 && (
                 <>
                   <h3>标签</h3>
@@ -759,10 +923,21 @@ export default function MainApp(): JSX.Element {
 
           {mode === 'view' && !selected && (
             <div className="empty">
-              {snap?.total ? '选中左侧题目查看，或' : '题库还是空的，'}
-              <button className="primary" onClick={startNew}>
-                + 新建题目
-              </button>
+              {archivedView ? (
+                <>
+                  选中左侧已归档题目查看，或
+                  <button className="primary" onClick={() => setArchivedView(false)}>
+                    返回题库
+                  </button>
+                </>
+              ) : (
+                <>
+                  {snap?.total ? '选中左侧题目查看，或' : '题库还是空的，'}
+                  <button className="primary" onClick={startNew}>
+                    + 新建题目
+                  </button>
+                </>
+              )}
             </div>
           )}
 

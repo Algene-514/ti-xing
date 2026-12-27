@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { hasAssetImage, tokenizeRich } from '../src/shared/rich.ts'
 import { hasInlineFormat, tokenizeInline } from '../src/shared/mdInline.ts'
+import { parseBlocks } from '../src/shared/mdBlocks.ts'
 
 let passed = 0
 function test(name: string, fn: () => void): void {
@@ -114,7 +115,7 @@ test('行内：**加粗** 切成 text / bold / text', () => {
 test('行内：多个加粗 + 行首行尾都能切', () => {
   const t = tokenizeInline('**甲**中间**乙**')
   assert.deepEqual(
-    t.map((x) => [x.type, x.text]),
+    t.map((x) => [x.type, (x as { text?: string }).text ?? '']),
     [
       ['bold', '甲'],
       ['text', '中间'],
@@ -126,7 +127,8 @@ test('行内：多个加粗 + 行首行尾都能切', () => {
 test('行内：`代码` 渲染成 code，且里面不解析加粗', () => {
   const t = tokenizeInline('用 `**x**` 表示加粗')
   assert.equal(t[1].type, 'code')
-  assert.equal(t[1].text, '**x**')
+  const code = t[1] as { type: 'code'; text: string }
+  assert.equal(code.text, '**x**')
 })
 
 test('行内：单个 * 不误伤（乘法必须原样）', () => {
@@ -145,6 +147,85 @@ test('hasInlineFormat：判断有没有格式可渲染', () => {
   assert.equal(hasInlineFormat('普通文字'), false)
   assert.equal(hasInlineFormat('**粗**'), true)
   assert.equal(hasInlineFormat('`x`'), true)
+})
+
+// ---------- v1.8：完整行内 Markdown 与块级 Markdown ----------
+
+test('行内：*斜体* 在边界规则下生效，2*3=6 / a*b 仍不动', () => {
+  const t = tokenizeInline('这是*重点*内容')
+  assert.deepEqual(t.map((x) => x.type), ['text', 'italic', 'text'])
+  assert.equal((t[1] as { text: string }).text, '重点')
+  assert.deepEqual(tokenizeInline('2*3=6'), [{ type: 'text', text: '2*3=6' }])
+  assert.deepEqual(tokenizeInline('a*b*c'), [{ type: 'text', text: 'a*b*c' }])
+})
+
+test('行内：~~删除线~~ 与链接只显示文字', () => {
+  const t = tokenizeInline('~~旧~~ [文档](https://example.com) [[笔记|别名]]')
+  const strike = t.find((x) => x.type === 'strike')
+  assert.equal(strike && (strike as { text: string }).text, '旧')
+  const links = t.filter((x) => x.type === 'link') as { text: string }[]
+  assert.deepEqual(links.map((x) => x.text), ['文档', '别名'])
+  // 链接 URL 不进入 token，渲染层不会生成可点击外链
+  assert.equal(JSON.stringify(t).includes('example.com'), false)
+})
+
+test('行内：asset:// 图片切 image token；外链图片仍是文本', () => {
+  const t = tokenizeInline(`看图 ![x](asset://${SHA}.PNG) 作答`)
+  const img = t.find((x) => x.type === 'image') as { url: string; alt: string }
+  assert.equal(img.url, `asset://${SHA}.png`)
+  assert.equal(img.alt, 'x')
+  const external = tokenizeInline('![远程](https://example.com/a.png)')
+  assert.equal(external.some((x) => x.type === 'image'), false, '外链图片绝不渲染')
+})
+
+test('块级：标题 / 段落 / 加粗', () => {
+  const b = parseBlocks('# 题目\n\n第一行 **加粗**\n第二行')
+  assert.equal(b.length, 2)
+  assert.equal(b[0].type, 'heading')
+  assert.equal((b[0] as { level: number }).level, 1)
+  assert.equal((b[0] as { text: string }).text, '题目')
+  assert.equal(b[1].type, 'paragraph')
+  assert.equal((b[1] as { text: string }).text, '第一行 **加粗**\n第二行')
+})
+
+test('块级：无序列表 / 有序列表（保留起始编号）', () => {
+  const ul = parseBlocks('- 甲\n- 乙\n- 丙')
+  assert.equal(ul.length, 1)
+  assert.equal(ul[0].type, 'list')
+  assert.equal((ul[0] as { ordered: boolean }).ordered, false)
+  assert.deepEqual((ul[0] as { items: string[] }).items, ['甲', '乙', '丙'])
+  const ol = parseBlocks('3. 开始\n4. 继续')
+  assert.equal((ol[0] as { ordered: boolean }).ordered, true)
+  assert.equal((ol[0] as { start: number }).start, 3)
+  assert.deepEqual((ol[0] as { items: string[] }).items, ['开始', '继续'])
+})
+
+test('块级：围栏代码块原样保留（不解析里面的 ** 和 #）', () => {
+  const b = parseBlocks('```python\n# 不是标题\nprint("**x**")\n```')
+  assert.equal(b.length, 1)
+  assert.equal(b[0].type, 'code')
+  assert.equal((b[0] as { lang: string }).lang, 'python')
+  assert.equal((b[0] as { text: string }).text, '# 不是标题\nprint("**x**")')
+})
+
+test('块级：引用 / 分隔线 / 表格（带对齐）', () => {
+  const b = parseBlocks('> 引用一\n> 引用二\n\n---\n\n| 名称 | 值 |\n| :--- | ---: |\n| 甲 | 1 |\n| 乙 | 2 |')
+  assert.equal(b[0].type, 'quote')
+  assert.equal((b[0] as { text: string }).text, '引用一\n引用二')
+  assert.equal(b[1].type, 'hr')
+  assert.equal(b[2].type, 'table')
+  const t = b[2] as { header: string[]; rows: string[][]; align: (string | null)[] }
+  assert.deepEqual(t.header, ['名称', '值'])
+  assert.deepEqual(t.rows, [['甲', '1'], ['乙', '2']])
+  assert.deepEqual(t.align, ['left', 'right'])
+})
+
+test('块级：公式 $...$ / $$...$$ 与 HTML 原样当文本，不被吞掉也不执行', () => {
+  const b = parseBlocks('求 $x^2$ 的导数\n\n$$a*b*c$$\n\n<b>不是标签</b>')
+  assert.equal(b.length, 3)
+  assert.equal((b[0] as { text: string }).text.includes('$x^2$'), true)
+  assert.equal((b[1] as { text: string }).text.includes('$$a*b*c$$'), true)
+  assert.equal((b[2] as { text: string }).text, '<b>不是标签</b>')
 })
 
 console.log(`\n全部 ${passed} 条断言通过`)
