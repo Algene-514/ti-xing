@@ -303,6 +303,7 @@ try {
       gradeBtnDisabled: document.querySelector('.short-actions button')?.disabled ?? null,
       reveal: !!document.querySelector('.reveal'),
       kw: [...document.querySelectorAll('.q-text .md-pre .tok-keyword')].map(e => e.textContent),
+      codeAlign: document.querySelector('.q-text .md-pre') ? getComputedStyle(document.querySelector('.q-text .md-pre')).textAlign : '',
       head: document.querySelector('.quiz-head')?.textContent ?? ''
     })`)
   )
@@ -310,6 +311,7 @@ try {
   check(quizInit.gradeBtnDisabled === true, '空答案时「AI 打分」置灰')
   check(quizInit.reveal === true, '仍保留「显示答案」入口')
   check(quizInit.kw.includes('def') && quizInit.kw.includes('int'), `弹窗题面代码块也有高亮（${quizInit.kw.join(',')}）`)
+  check(quizInit.codeAlign === 'left', `弹窗题面代码块每行左对齐（${quizInit.codeAlign}）`)
 
   // 在输入框里按 1 不能触发评分跳题（输入框里的键交给输入框）
   await quizCdp.eval(`(() => {
