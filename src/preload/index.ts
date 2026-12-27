@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { TixingApi } from '../shared/api'
+import type { RoundSummary } from '../shared/types'
 
 const api: TixingApi = {
   list: (filter, q, tag, archived) => ipcRenderer.invoke('db:list', filter, q, tag ?? null, archived === true),
@@ -32,6 +33,13 @@ const api: TixingApi = {
   snoozeState: () => ipcRenderer.invoke('quiz:snooze-state'),
   prenudgeSkip: async () => {
     await ipcRenderer.invoke('prenudge:skip')
+  },
+  onRoundSummary: (cb) => {
+    const listener = (_e: unknown, summary: RoundSummary): void => cb(summary)
+    ipcRenderer.on('quiz:round-summary', listener)
+    return () => {
+      ipcRenderer.removeListener('quiz:round-summary', listener)
+    }
   },
   backup: () => ipcRenderer.invoke('app:backup'),
   restore: () => ipcRenderer.invoke('app:restore'),

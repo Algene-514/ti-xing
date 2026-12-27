@@ -5,13 +5,15 @@
 // 每日上限那一步用 node:sqlite 把 next_due 拨到过去（WAL 下与应用连接并发安全）。
 import { spawn } from 'node:child_process'
 import { mkdirSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const isWin = process.platform === 'win32'
-const electron = join(root, 'node_modules', 'electron', 'dist', isWin ? 'electron.exe' : 'electron')
+const electron = process.argv[2]
+  ? resolve(process.argv[2])
+  : join(root, 'node_modules', 'electron', 'dist', isWin ? 'electron.exe' : 'electron')
 const work = join(root, 'tmp', 'smoke-v18')
 const userData = join(work, 'userdata')
 const dbPath = join(work, 'smoke-v18.db')
@@ -35,8 +37,8 @@ function check(cond, m) {
 rmSync(work, { recursive: true, force: true })
 mkdirSync(userData, { recursive: true })
 
-const child = spawn(electron, ['.', '--no-sandbox', `--remote-debugging-port=${PORT}`], {
-  cwd: root,
+const child = spawn(electron, process.argv[2] ? ['--no-sandbox', `--remote-debugging-port=${PORT}`] : ['.', '--no-sandbox', `--remote-debugging-port=${PORT}`], {
+  cwd: process.argv[2] ? dirname(electron) : root,
   env: {
     ...process.env,
     TIXING_DB_PATH: dbPath,

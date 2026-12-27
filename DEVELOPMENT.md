@@ -828,3 +828,34 @@ residual: 3,3,1,3,3,1,3,1
 - 回归：`npm test` **156 条**全绿；`smoke-v11` 25 + `smoke-v12` 17 + `smoke-v13` 30 + `smoke-v14` 25 + `smoke-v15` 21 + `smoke-v16` 23 + `smoke-v18` 32 = **173 条**界面断言全绿。
 - `smoke-v15.mjs` 一处选择器随 DOM 改动更新：`.detail pre.block` → `.detail .block`（详情块由 `<pre>` 改为 `<div>` 以承载 Markdown 块元素）。
 
+## v1.9.0（正反馈：每轮战报 + 掌握度进度条）
+
+2026-12-27 用户确认做「正反馈」，并明确把 B 里的「种子→萌芽→小树→大树」**改成进度条**。
+
+### A. 每轮复习战报
+
+- 文案固定格式：`本轮 N 题 · 答对 x · 模糊 y · 不会 z · k 道题记得更牢了`（`k` 只在 >0 时出现）。
+- 数据只活在主进程内存：`roundStats { r1, r2, r3, improved }`；`fireQuiz()` 开新一批时清零，`quiz:rate` 累加，`closeQuiz()` / 弹窗 `closed`（Alt+F4）时生成 `RoundSummary` 经 `quiz:round-summary` 事件推给主窗口。
+- 统计口径：`total` = **有自评的题数**（跳过 0 / 稍后 −1 不计，保持「本轮 N 题 = 答对+模糊+不会」）；`improved` = 评分前后 `question.s` 真涨了的题数（答对、模糊会涨，不会会降）。
+- 主窗口：`window.tixing.onRoundSummary(cb)`（preload 订阅事件，返回取消订阅函数）→ `.round-summary` 绿色小条固定在右下角（在普通 toast 上方），8 秒自动消失；收到战报时同时 `refresh()`，所以列表上的掌握度立刻更新。
+- 主窗口不可见时（在托盘里）战报先暂存 `pendingRoundSummary`，`showMainWindow()` / 窗口 `show` 时补发，避免白算。
+- 不落库、不弹窗、不打断，和 tray balloon 互不干扰。
+
+### B. 掌握度进度条（不用种树）
+
+- 纯函数 `masteryPercent(n, s)` 放 `src/shared/srs.ts`：
+  - 新题 `n = 0` → **0%**（没开始做不该白送进度）；
+  - 已复习过：`log10(S) / log10(S_MAX)` 的线性归一（S 地板 `S_MIN = 0.1` → 0%，顶 `S_MAX = 365` → 100%），四舍五入取整并夹在 0–100。
+  - 选对数而不是线性：S 是乘性增长的，线性映射下 S 从 1 涨到 2（首次答对）只有 +0.3%，完全没有正反馈；对数下新题第一次答对（S≈1.75）直接跳到 **35%**，模糊 2（S=1.1）是 **29%**，S=10 约 56%，S=100 约 84%。
+- UI：
+  - 列表每行 `.row-mastery`：110px 迷你进度条 + `掌握 XX%`；
+  - 详情页 `.mastery-card`：大进度条 + 百分比 + 依据说明（新题提示「答一次后就会涨」，已有题显示 `S = X 天`）；
+  - 进度条是 `role="progressbar"` + `aria-valuenow`，宽度 `style.width = XX%`，CSS 有 0.35s transition。
+- 刻意没做：连续天数、成就徽章、排行榜、统计图表（仍留在 README「明确不做」清单里）。
+
+### 测试
+
+- `test/srs.test.ts` 16 → **17 条**：新增掌握度对数映射测试（新题 0%、S 地板 0%、触顶 100%、单调递增、首次答对至少前进 20%）。
+- 新增 `scripts/smoke-v19.mjs` **16 条**：列表/详情初始 0% → 弹窗答对 1 题 + 模糊 1 题 → 主窗口战报文案逐字比对 → 列表与详情进度条变为 35% / 29%、大进度条同步、依据 S=1.8 天。
+- 回归：`npm test` **157 条** + 界面冒烟 `smoke-v11`25 + v12 17 + v13 30 + v14 25 + v15 21 + v16 23 + v18 32 + v19 16 = **189 条**全绿。
+

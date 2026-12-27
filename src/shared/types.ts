@@ -112,6 +112,20 @@ export interface QuizItem {
 
 export type QuizEmptyReason = 'empty' | 'capped'
 
+/** v1.9：一轮复习结束后的轻量战报（只活在这一轮，不落库） */
+export interface RoundSummary {
+  /** 本轮有自评的题数（跳过/稍后不计） */
+  total: number
+  /** 不会 / 模糊 / 答对 的题数 */
+  r1: number
+  r2: number
+  r3: number
+  /** 记忆强度 S 涨了的题数（「记得更牢了」） */
+  improved: number
+  /** 已拼好的展示文本 */
+  text: string
+}
+
 export interface LaunchResult {
   ok: boolean
   reason?: QuizEmptyReason

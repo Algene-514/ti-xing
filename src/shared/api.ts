@@ -10,6 +10,7 @@ import type {
   QuestionView,
   QuizItem,
   Rating,
+  RoundSummary,
   Settings,
   SnoozeState,
   StatusSnapshot,
@@ -72,6 +73,8 @@ export interface TixingApi {
   snoozeState(): Promise<Res<SnoozeState>>
   /** v1.1.0 提示条被点击 / 按 Esc 顺延 */
   prenudgeSkip(): Promise<void>
+  /** v1.9：订阅每轮复习战报（主窗口收到后显示一行，几秒后自动消失）；返回取消订阅函数 */
+  onRoundSummary(cb: (summary: RoundSummary) => void): () => void
   backup(): Promise<Res<string | null>>
   restore(): Promise<Res<boolean>>
   quit(): Promise<void>

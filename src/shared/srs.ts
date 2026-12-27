@@ -33,6 +33,24 @@ export const T_MAX_DAYS = 180
 export const R_BONUS_K = 4
 
 /**
+ * v1.9 掌握度进度条：把记忆强度 S 画成 0–100%。
+ *
+ * 为什么用对数刻度：S 是乘性增长的（1 → 2 → 5 → 14 → 35 … 365 天），
+ * 线性除以 S_MAX 的话，前几次复习的条几乎不动（1 天 = 0.3%），完全没有正反馈。
+ * 对数刻度下每一次答对都能看见进度条明显前进，同时 S 触顶（365 天）才是 100%。
+ * 新题（n = 0，还没答过一次）固定 0%，开始做题后才开始涨。
+ */
+export function masteryPercent(n: number, s: number): number {
+  if (!n || n <= 0) return 0
+  if (!Number.isFinite(s) || s <= S_MIN) return 0
+  const lo = Math.log10(S_MIN)
+  const hi = Math.log10(S_MAX)
+  const v = Math.log10(Math.min(S_MAX, s))
+  const pct = ((v - lo) / (hi - lo)) * 100
+  return Math.max(0, Math.min(100, Math.round(pct)))
+}
+
+/**
  * 单批题量（v1.1.1 §3.4 积压扩容）：积压超过 3K 时放大本批，上限 2K。
  * 护栏是 min(2K, …)：最多翻倍，不许"越积压弹得越狠"。只影响本批，NEW_QUOTA 仍为 2。
  */

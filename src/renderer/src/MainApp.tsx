@@ -14,6 +14,7 @@ import type {
 import { TAG_MAX_LEN } from '../../shared/types'
 import { INTERVAL_MIN, INTERVAL_MAX } from '../../shared/settings'
 import { fmtDueLabel } from '../../shared/derive'
+import { masteryPercent } from '../../shared/srs'
 
 type Mode = 'view' | 'edit' | 'new'
 
@@ -63,6 +64,8 @@ export default function MainApp(): JSX.Element {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [snap, setSnap] = useState<StatusSnapshot | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  /** v1.9：每轮复习战报（独立于普通 toast，8 秒后自动消失） */
+  const [roundSummary, setRoundSummary] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [dndOpen, setDndOpen] = useState(false)
   /** v1.2.1 自定义设置：输入草稿，失焦/回车才提交（避免输入中间态被当成非法值回退） */
@@ -115,6 +118,21 @@ export default function MainApp(): JSX.Element {
     }, 15_000)
     return () => clearInterval(t)
   }, [refresh])
+
+  // v1.9：复习弹窗关掉后，主窗口角落亮一行本轮战报；同时立刻刷新列表里的掌握度进度条
+  useEffect(() => {
+    const off = window.tixing.onRoundSummary((summary) => {
+      setRoundSummary(summary.text)
+      void refresh()
+    })
+    return off
+  }, [refresh])
+
+  useEffect(() => {
+    if (!roundSummary) return
+    const t = setTimeout(() => setRoundSummary(null), 8000)
+    return () => clearTimeout(t)
+  }, [roundSummary])
 
   // v1.2.1：设置值变化（加载完成 / 保存成功）后同步输入草稿
   useEffect(() => {
@@ -795,6 +813,10 @@ export default function MainApp(): JSX.Element {
                   复习 {r.n} 次
                   {r.r != null && ` · S=${r.s.toFixed(1)} 天 · R=${r.r.toFixed(2)}`}
                 </div>
+                <div className="row-mastery">
+                  <MasteryBar n={r.n} s={r.s} />
+                  <span className="mastery-pct">掌握 {masteryPercent(r.n, r.s)}%</span>
+                </div>
                 {r.tags.length > 0 && (
                   <div className="row-tags">
                     {r.tags.slice(0, 3).map((t) => (
@@ -894,6 +916,18 @@ export default function MainApp(): JSX.Element {
                   不是放弃它，是别让它挤掉其它该复习的题。
                 </div>
               )}
+              <div className="mastery-card">
+                <div className="mastery-card-head">
+                  <span>掌握度</span>
+                  <b>{masteryPercent(selected.n, selected.s)}%</b>
+                </div>
+                <MasteryBar n={selected.n} s={selected.s} big />
+                <div className="mastery-hint">
+                  {selected.n === 0
+                    ? '新题还没开始，答一次后进度条就会涨'
+                    : `由记忆强度 S = ${selected.s.toFixed(1)} 天估算；每次答对都会让它往前挪`}
+                </div>
+              </div>
               <h3>题目</h3>
               <div className="block">
                 <MarkdownText text={selected.content} />
@@ -1098,8 +1132,26 @@ export default function MainApp(): JSX.Element {
         </div>
       )}
 
+      {roundSummary && <div className="round-summary">{roundSummary}</div>}
       {toast && <div className="toast">{toast}</div>}
     </div>
+  )
+}
+
+/** v1.9：掌握度进度条（0–100%，对数刻度，由 shared/srs.ts 的 masteryPercent 算） */
+function MasteryBar({ n, s, big = false }: { n: number; s: number; big?: boolean }): JSX.Element {
+  const pct = masteryPercent(n, s)
+  return (
+    <span
+      className={'mastery-bar' + (big ? ' big' : '')}
+      role="progressbar"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+      title={`掌握度 ${pct}%（由记忆强度 S 估算）`}
+    >
+      <i style={{ width: `${pct}%` }} />
+    </span>
   )
 }
 

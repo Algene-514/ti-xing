@@ -28,6 +28,7 @@ import type {
   QuizEmptyReason,
   QuizItem,
   Rating,
+  RoundSummary,
   Settings,
   SnoozeState
 } from '../shared/types'
@@ -449,6 +450,7 @@ function createMainWindow(): void {
       tray?.displayBalloon({ title: '题醒还在后台', content: '关闭窗口只是收进托盘，到点会弹窗提醒。' })
     }
   })
+  mainWindow.on('show', () => flushRoundSummary())
   mainWindow.on('closed', () => {
     mainWindow = null
   })
@@ -461,6 +463,7 @@ function showMainWindow(): void {
   }
   mainWindow.show()
   mainWindow.focus()
+  flushRoundSummary()
 }
 
 function loadRenderer(win: BrowserWindow, query?: Record<string, string>): void {
@@ -505,6 +508,7 @@ function openQuizWindow(): void {
   })
   quizWindow.on('closed', () => {
     quizWindow = null
+    emitRoundSummary() // v1.9：Alt+F4 等非正常关窗也给战报（正常关闭已在 closeQuiz 里发过，dedupe）
     setNextFire(Date.now())
     maybeBacklogBalloon() // v1.1.1：关窗后若还积压，提醒一次
   })
@@ -513,8 +517,69 @@ function openQuizWindow(): void {
 function closeQuiz(): void {
   const win = quizWindow
   quizWindow = null
+  emitRoundSummary() // v1.9：关窗前先把本轮战报发给主窗口
   if (win && !win.isDestroyed()) win.destroy()
   setNextFire(Date.now())
+}
+
+// ---------- v1.9：每轮复习战报（A）+ 掌握度进度条（B） ----------
+
+interface RoundStats {
+  r1: number
+  r2: number
+  r3: number
+  improved: number
+}
+
+let roundStats: RoundStats | null = null
+let roundEmitted = false
+let pendingRoundSummary: RoundSummary | null = null
+
+function resetRoundStats(batchSize: number): void {
+  // batchSize 只在开局时用一下，确认有新的一轮；实际统计按自评题数（跳过/稍后不计）
+  void batchSize
+  roundStats = { r1: 0, r2: 0, r3: 0, improved: 0 }
+  roundEmitted = false
+}
+
+function recordRating(rating: Rating, sBefore: number, sAfter: number): void {
+  if (!roundStats) return
+  if (rating === 1) roundStats.r1++
+  else if (rating === 2) roundStats.r2++
+  else roundStats.r3++
+  if (sAfter > sBefore) roundStats.improved++
+}
+
+function buildRoundSummary(): RoundSummary | null {
+  if (!roundStats) return null
+  const total = roundStats.r1 + roundStats.r2 + roundStats.r3
+  if (total <= 0) return null
+  const parts = [`本轮 ${total} 题`, `答对 ${roundStats.r3}`, `模糊 ${roundStats.r2}`, `不会 ${roundStats.r1}`]
+  if (roundStats.improved > 0) parts.push(`${roundStats.improved} 道题记得更牢了`)
+  return { total, r1: roundStats.r1, r2: roundStats.r2, r3: roundStats.r3, improved: roundStats.improved, text: parts.join(' · ') }
+}
+
+/** 关窗时把战报发到主窗口；主窗口不在可见状态就先压着，等它显示时再补发 */
+function emitRoundSummary(): void {
+  if (roundEmitted || !roundStats) return
+  roundEmitted = true
+  const summary = buildRoundSummary()
+  roundStats = null
+  if (!summary) return
+  log('round summary:', summary.text)
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+    mainWindow.webContents.send('quiz:round-summary', summary)
+  } else {
+    pendingRoundSummary = summary
+  }
+}
+
+function flushRoundSummary(): void {
+  if (!pendingRoundSummary) return
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const summary = pendingRoundSummary
+  pendingRoundSummary = null
+  mainWindow.webContents.send('quiz:round-summary', summary)
 }
 
 // ---------- 计时 ----------
@@ -699,6 +764,9 @@ function fireQuiz(manual: boolean): LaunchResult {
   })
   const remind: LaunchResult['remind'] =
     pendingBatch.length > 0 && pendingBatch.every((it) => it.overCap) ? 'daily-cap' : undefined
+
+  // v1.9：新的一轮开始，战报从零计
+  resetRoundStats(pendingBatch.length)
 
   if (manual) {
     openQuizWindow()
@@ -1384,7 +1452,10 @@ function registerIpc(): void {
     wrap(() => {
       if (rating !== 1 && rating !== 2 && rating !== 3) throw new Error('非法自评')
       const s = store!.getSettings()
+      const before = store!.getRow(Number(id))
       store!.rate(id, rating, s.retention, Date.now())
+      const after = store!.getRow(Number(id))
+      if (before && after) recordRating(rating, before.s, after.s)
       return null
     })
   )

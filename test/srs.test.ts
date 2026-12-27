@@ -9,8 +9,10 @@ import {
   NEW_QUOTA,
   R_NEW,
   S_MIN,
+  S_MAX,
   T_MAX_DAYS,
-  WRONG_GAP
+  WRONG_GAP,
+  masteryPercent
 } from '../src/shared/srs.ts'
 import { parseMarkdown } from '../src/shared/md.ts'
 
@@ -139,6 +141,23 @@ test('常量符合设计稿', () => {
   assert.equal(NEW_QUOTA, 2)
   assert.equal(MAX_PER_DAY, 2)
   assert.equal(WRONG_GAP, 0.25)
+})
+
+test('掌握度进度条（v1.9）：新题 0%，S 越大越接近 100%，触顶 100%', () => {
+  assert.equal(masteryPercent(0, 5), 0, '新题还没开始 → 0%')
+  assert.equal(masteryPercent(3, S_MIN), 0, 'S 在地板 → 0%')
+  assert.equal(masteryPercent(5, S_MAX), 100, 'S 触顶 → 100%')
+  assert.equal(masteryPercent(5, 9999), 100, '超过上限夹到 100%')
+  // 对数刻度：S 从 1 涨到 10，进度条明显前进（线性刻度下几乎不动）
+  const p1 = masteryPercent(1, 1.75) // 新题第一次答对的 S 约 1.75
+  const p2 = masteryPercent(1, 10)
+  const p3 = masteryPercent(1, 100)
+  assert.ok(p1 >= 20 && p1 <= 40, `第一次答对应在 20–40%，实际 ${p1}%`)
+  assert.ok(p2 > p1 && p3 > p2, 'S 增长 → 进度条单调前进')
+  // 单次「答对」的 S 增长必须能看出进度条移动（正反馈的最低要求）
+  const first = calculateNextReview(null, 0, 3)
+  const moved = masteryPercent(1, first.s) - masteryPercent(0, 1)
+  assert.ok(moved >= 20, `第一次答对至少前进 20%，实际 +${moved}%`)
 })
 
 test('markdown：标准三段切分', () => {
