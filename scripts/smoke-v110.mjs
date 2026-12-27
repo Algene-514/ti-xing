@@ -216,7 +216,11 @@ try {
     'int main(void){',
     '    return 0;',
     '}',
-    '"""'
+    '"""',
+    '',
+    '‘’‘c',
+    'long y = 2;',
+    '’‘’'
   ].join(String.fromCharCode(10))
   const answer = '`def` 用来定义函数；add 接收两个参数并返回它们的和。'
   const analysis = '函数是 Python 的基本复用单位。'
@@ -252,7 +256,8 @@ try {
   )
   check(afterSave.badge === '简答', '保存后详情显示「简答」badge')
   check(afterSave.codeLang === 'python', `详情页代码块保留语言标签（${afterSave.codeLang}）`)
-  check(afterSave.preCount === 2 && afterSave.codeLangs.join(',') === 'python,c', `详情页渲染两个代码块（${afterSave.codeLangs.join(',')}）`)
+  check(afterSave.preCount === 3 && afterSave.codeLangs.join(',') === 'python,c,c', `详情页渲染三个代码块（${afterSave.codeLangs.join(',')}）`)
+  check(afterSave.kw.includes('long'), `中文弯引号 ‘’‘c 围栏也渲染并高亮（${afterSave.kw.join(',')}）`)
   check(afterSave.kw.includes('int') && afterSave.kw.includes('return'), `兼容 """c 围栏并高亮 C 关键字（${afterSave.kw.join(',')}）`)
   check(afterSave.kw.includes('def') && afterSave.kw.includes('return'), `Python 关键字高亮（${afterSave.kw.join(',')}）`)
   check(afterSave.fn.includes('add'), `函数名高亮（${afterSave.fn.join(',')}）`)

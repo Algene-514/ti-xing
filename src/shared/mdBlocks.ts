@@ -16,9 +16,16 @@ export type MdBlock =
   | { type: 'hr' }
   | { type: 'table'; header: string[]; rows: string[][]; align: MdAlign[] }
 
-// v1.10.1：围栏除了标准 ``` 与 ~~~，也兼容用户按 """ 写出的「类 Markdown」围栏
-const FENCE_OPEN = /^\s*(`{3,}|~{3,}|"{3,})\s*([\w+#.-]*)\s*$/
-const FENCE_CLOSE = /^\s*(`{3,}|~{3,}|"{3,})\s*$/
+// v1.10.2：围栏除了标准 ``` 与 ~~~，也兼容「引号」围栏：
+// ASCII 双引号 "、中文输入法打出的弯引号 ‘’“”、全角 ＂＇（可混用，如 ‘’‘c）
+const FENCE_MARK = '`{3,}|~{3,}|["\'“”‘’＂＇]{3,}'
+const FENCE_OPEN = new RegExp(`^\\s*(${FENCE_MARK})\\s*([\\w+#.-]*)\\s*$`)
+const FENCE_CLOSE = new RegExp(`^\\s*(${FENCE_MARK})\\s*$`)
+function fenceKind(mark: string): string {
+  const ch = mark[0]
+  if (ch === '`' || ch === '~') return ch
+  return 'quote'
+}
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/
 const HR = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/
 const QUOTE = /^\s*>\s?(.*)$/
@@ -88,13 +95,13 @@ export function parseBlocks(input: string): MdBlock[] {
     // 围栏代码块（未闭合就吃到文末，不丢内容）
     const fence = FENCE_OPEN.exec(line)
     if (fence) {
-      const mark = fence[1][0]
+      const kind = fenceKind(fence[1])
       const lang = fence[2] || ''
       const buf: string[] = []
       i++
       while (i < lines.length) {
         const close = FENCE_CLOSE.exec(lines[i])
-        if (close && close[1][0] === mark) break
+        if (close && fenceKind(close[1]) === kind) break
         buf.push(lines[i])
         i++
       }

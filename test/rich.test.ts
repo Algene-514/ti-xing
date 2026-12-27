@@ -226,6 +226,22 @@ test('块级 v1.10.1：兼容 """ 与 ~~~ 围栏，且闭合符号需与开头�
   assert.equal((mixed[0] as { text: string }).text, 'printf("hi");\n"""')
 })
 
+test('块级 v1.10.2：中文输入法打出的弯引号 / 全角引号围栏也能识别', () => {
+  const b = parseBlocks('‘’‘c\n#include <stdio.h>\nint main(void){ return 0; }\n’‘’')
+  assert.equal(b.length, 1)
+  assert.equal(b[0].type, 'code')
+  assert.equal((b[0] as { lang: string }).lang, 'c')
+  assert.equal((b[0] as { text: string }).text, '#include <stdio.h>\nint main(void){ return 0; }')
+  const curly = parseBlocks('“””python\nprint(1)\n“””')
+  assert.equal(curly.length, 1)
+  assert.equal(curly[0].type, 'code')
+  assert.equal((curly[0] as { lang: string }).lang, 'python')
+  const full = parseBlocks('＂＇＂js\nconsole.log(1)\n＇＇＇')
+  assert.equal(full.length, 1)
+  assert.equal(full[0].type, 'code')
+  assert.equal((full[0] as { lang: string }).lang, 'js')
+})
+
 test('块级：引用 / 分隔线 / 表格（带对齐）', () => {
   const b = parseBlocks('> 引用一\n> 引用二\n\n---\n\n| 名称 | 值 |\n| :--- | ---: |\n| 甲 | 1 |\n| 乙 | 2 |')
   assert.equal(b[0].type, 'quote')
